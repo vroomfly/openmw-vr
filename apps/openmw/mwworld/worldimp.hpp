@@ -3,6 +3,7 @@
 
 #include <osg/Timer>
 #include <osg/ref_ptr>
+#include <span>
 
 #include <components/debug/debuglog.hpp>
 #include <components/esm3/readerscache.hpp>
@@ -183,10 +184,12 @@ namespace MWWorld
             Loading::Listener* listener);
 
         float feetToGameUnits(float feet);
-//## VR_PATCH BEGIN
+        //## VR_PATCH BEGIN
         float getActivationDistancePlusTelekinesis() override;
-//## VR_PATCH END
+        //## VR_PATCH END
 
+        bool isAreaOccupiedByOtherActor(const osg::Vec3f& position, float radius,
+            std::span<const MWWorld::ConstPtr> ignore = {}, std::vector<MWWorld::Ptr>* occupyingActors = nullptr) const;
         MWWorld::ConstPtr getClosestMarker(const MWWorld::ConstPtr& ptr, const ESM::RefId& id);
         MWWorld::ConstPtr getClosestMarkerFromExteriorPosition(const osg::Vec3f& worldPos, const ESM::RefId& id);
 
