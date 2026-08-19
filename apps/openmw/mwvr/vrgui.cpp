@@ -14,8 +14,10 @@
 #include <osg/FrontFace>
 #include <osg/LightModel>
 #include <osg/Material>
+#include <osg/Matrix>
 #include <osg/Texture2D>
 
+#include <osgUtil/RenderBin>
 #include <osgViewer/Renderer>
 #include <osgViewer/Viewer>
 
@@ -25,9 +27,11 @@
 #include <components/myguiplatform/scalinglayer.hpp>
 #include <components/resource/resourcesystem.hpp>
 #include <components/resource/scenemanager.hpp>
+#include <components/sceneutil/depth.hpp>
 #include <components/sceneutil/rtt.hpp>
 #include <components/sceneutil/shadow.hpp>
 #include <components/sceneutil/visitor.hpp>
+#include <components/settings/values.hpp>
 #include <components/shader/shadermanager.hpp>
 #include <components/vr/rendertoswapchain.hpp>
 #include <components/vr/session.hpp>
@@ -35,6 +39,7 @@
 #include <components/vr/viewer.hpp>
 
 #include "../mwrender/camera.hpp"
+#include "../mwrender/renderbin.hpp"
 #include "../mwrender/renderingmanager.hpp"
 #include "../mwrender/util.hpp"
 #include "../mwrender/vismask.hpp"
@@ -67,6 +72,10 @@ namespace MWVR
             "SpellWindow", "MapWindow", "StatsWindow", "DialogueWindow", "ServiceWindow", "JournalBooks", "Debug",
             "MainMenuBackground", "MainMenu", "Settings", "Console", "RadialMenu", "LoadingScreenBackground", "LoadingScreen", "Modal",
                   "ListBox", "Popup", "Video", "InputBlocker", "VideoPlayer", "VirtualKeyboard", "Windows" };
+
+        // Compile-time switch for hover tooltips next to the pointer. Also gated by
+        // settings.cfg [VR] "tooltip at pointer" so it can be turned off without a rebuild.
+        constexpr bool EnableTooltipAtPointer = false;
 
         // Since the MODE stack cannot always inform us what should be in front, and MyGUI doesn't expose this
         // information, i have to manually re-compute what the actual priorities are
@@ -233,6 +242,79 @@ namespace MWVR
         VRGUILayer* mLayer;
     };
 
+    osg::Quat makeFacingPlayerQuat(const osg::Vec3f& pos, const osg::Vec3f& eye)
+    {
+        osg::Vec3f y = pos - eye;
+        if (y.length2() < 1e-8f)
+            return {};
+        y.normalize();
+        osg::Vec3f x = y ^ osg::Vec3f(0.f, 0.f, 1.f);
+        if (x.length2() < 1e-6f)
+            x = y ^ osg::Vec3f(1.f, 0.f, 0.f);
+        x.normalize();
+        osg::Vec3f z = x ^ y;
+        z.normalize();
+        osg::Matrixd matrix;
+        matrix(0, 0) = x.x();
+        matrix(1, 0) = x.y();
+        matrix(2, 0) = x.z();
+        matrix(0, 1) = y.x();
+        matrix(1, 1) = y.y();
+        matrix(2, 1) = y.z();
+        matrix(0, 2) = z.x();
+        matrix(1, 2) = z.y();
+        matrix(2, 2) = z.z();
+        osg::Quat orientation;
+        matrix.get(orientation);
+        return orientation;
+    }
+
+    bool tryPlaceTooltipAtPointer(VRGUILayer& layer, Stereo::Pose& pose)
+    {
+        if (layer.mLayerName != "Tooltip" || !EnableTooltipAtPointer || !Settings::vr().mTooltipAtPointer)
+            return false;
+
+        auto* pointer = VRInputManager::instance().vrPointer();
+        if (!pointer)
+            return false;
+
+        const auto& ray = pointer->getPointerRay();
+        if (!ray.mHit)
+            return false;
+
+        if (auto* userData = dynamic_cast<VRGUILayerUserData*>(ray.mHitNode ? ray.mHitNode->getUserData() : nullptr))
+        {
+            if (userData->mLayer == &layer)
+                return false;
+        }
+
+        const Stereo::Pose pointerPose = pointer->getPose();
+        const osg::Vec3f origin = pointerPose.position.asMWUnits();
+        const osg::Vec3f hit = ray.mHitPointWorld;
+        osg::Vec3f towardPointer = origin - hit;
+        const float distance = towardPointer.length();
+        if (distance < 1.f)
+            towardPointer = pointerPose.orientation * osg::Vec3f(0.f, -1.f, 0.f);
+        else
+            towardPointer /= distance;
+
+        const float pullback = std::min(0.08f * Constants::UnitsPerMeter, std::max(distance * 0.25f, 1.f));
+        const float lift = 0.04f * Constants::UnitsPerMeter;
+        const osg::Vec3f pos = hit + towardPointer * pullback + osg::Vec3f(0.f, 0.f, lift);
+
+        osg::Vec3f eye = origin;
+        if (auto view = OpenXRInput::instance().getSpace(OpenXRInput::DefaultReferenceSpaceView))
+        {
+            auto tp = view->locateInWorld();
+            if (!!tp.status)
+                eye = tp.pose.position.asMWUnits();
+        }
+
+        pose.position = Stereo::Position::fromMWUnits(pos);
+        pose.orientation = makeFacingPlayerQuat(pos, eye);
+        return true;
+    }
+
     class CullVRGUILayerCallback
         : public SceneUtil::NodeCallback<CullVRGUILayerCallback, osg::Transform*, osgUtil::CullVisitor*>
     {
@@ -260,12 +342,31 @@ namespace MWVR
         , mVrLayer()
     {
         setPickable(defaultPickableLayers.contains(layerName));
+        if (layerName == "DrowningBar")
+            applyOverlayPass(*mTransform->getOrCreateStateSet(), OverlayPass::WristForeground);
     }
 
     void VRGUILayer::setConfig(const LayerConfig& config)
     {
         mDirty = true;
         mConfig = config;
+        if (mLayerName == "DrowningBar")
+            applyOverlayPass(*mTransform->getOrCreateStateSet(), OverlayPass::WristForeground);
+        else if (isWristAttached())
+            applyOverlayPass(*mTransform->getOrCreateStateSet(), OverlayPass::Wrist);
+        else if (osg::StateSet* stateset = mTransform->getStateSet())
+        {
+            stateset->removeAttribute(osg::StateAttribute::DEPTH);
+            stateset->removeMode(GL_DEPTH_TEST);
+            stateset->setRenderBinToInherit();
+        }
+    }
+
+    bool VRGUILayer::isWristAttached() const
+    {
+        if (mLayerName == "DrowningBar")
+            return true;
+        return mConfig && mConfig->space.find("Wrist") != std::string::npos;
     }
 
     void VRGUILayer::clear()
@@ -291,6 +392,8 @@ namespace MWVR
     void VRGUILayer::setPickable(bool pickable)
     {
         mPickable = pickable;
+        if (isWristAttached())
+            return;
         if (pickable)
             mTransform->setNodeMask(MWRender::Mask_3DGUI);
         else
@@ -377,8 +480,9 @@ namespace MWVR
             return;
 
         Stereo::Pose pose = mPose;
+        const bool tooltipAtPointer = tryPlaceTooltipAtPointer(*this, pose);
 
-        if (mSpace)
+        if (!tooltipAtPointer && mSpace)
         {
             auto tp = mSpace->locateInWorld();
             if (!tp.status)
@@ -387,19 +491,24 @@ namespace MWVR
                     Log(Debug::Warning) << "Layer " << mLayerName
                                         << " unable to track space: " << static_cast<int>(tp.status);
                 mSpaceIsLost = true;
+                if (isWristAttached() && !mVrLayer)
+                    mTransform->setNodeMask(0);
                 return;
             }
             mSpaceIsLost = false;
             pose = tp.pose + pose;
         }
 
-        if (auto priority = getLayerPriority(mLayerName))
+        if (!tooltipAtPointer)
         {
-            // Implement priority by moving this UI quad slightly towards the viewer based on priority.
-            auto view = OpenXRInput::instance().getSpace(OpenXRInput::DefaultReferenceSpaceView);
-            auto diff = view->locateInWorld().pose.position - pose.position;
-            diff = diff / 10000.f;
-            pose.position = pose.position + diff * priority;
+            if (auto priority = getLayerPriority(mLayerName))
+            {
+                // Implement priority by moving this UI quad slightly towards the viewer based on priority.
+                auto view = OpenXRInput::instance().getSpace(OpenXRInput::DefaultReferenceSpaceView);
+                auto diff = view->locateInWorld().pose.position - pose.position;
+                diff = diff / 10000.f;
+                pose.position = pose.position + diff * priority;
+            }
         }
 
         if (mVrLayer)
@@ -410,6 +519,26 @@ namespace MWVR
         {
             mTransform->setAttitude(pose.orientation);
             mTransform->setPosition(pose.position.asMWUnits());
+        }
+
+        if (!tooltipAtPointer && isWristAttached() && mLayerName != "DrowningBar" && !mVrLayer)
+        {
+            auto view = OpenXRInput::instance().getSpace(OpenXRInput::DefaultReferenceSpaceView);
+            auto tp = view->locateInWorld();
+            unsigned int visibleMask = mPickable ? MWRender::Mask_3DGUI : MWRender::Mask_3DGUI_NonIntersectable;
+            if (!tp.status)
+            {
+                mTransform->setNodeMask(0);
+            }
+            else
+            {
+                // Quad faces local -Y. Show it only when that face points toward the HMD.
+                const osg::Vec3f worldNormal = pose.orientation * osg::Vec3f(0.f, -1.f, 0.f);
+                osg::Vec3f toEye = tp.pose.position.asMWUnits() - pose.position.asMWUnits();
+                toEye.normalize();
+                const bool facingPlayer = worldNormal * toEye > 0.2f;
+                mTransform->setNodeMask(facingPlayer ? visibleMask : 0);
+            }
         }
     }
 
@@ -739,12 +868,80 @@ namespace MWVR
         sManager = nullptr;
     }
 
+    class VrDepthClearCallback : public osgUtil::RenderBin::DrawCallback
+    {
+    public:
+        VrDepthClearCallback()
+            : mDepth(new SceneUtil::AutoDepth)
+        {
+            mDepth->setWriteMask(true);
+        }
+
+        void drawImplementation(
+            osgUtil::RenderBin* bin, osg::RenderInfo& renderInfo, osgUtil::RenderLeaf*& previous) override
+        {
+            osg::State* state = renderInfo.getState();
+            state->applyAttribute(mDepth.get());
+            glClearDepth(SceneUtil::AutoDepth::isReversed() ? 0.0 : 1.0);
+            glClear(GL_DEPTH_BUFFER_BIT);
+            bin->drawImplementation(renderInfo, previous);
+        }
+
+        osg::ref_ptr<osg::Depth> mDepth;
+    };
+
+    static void ensureVrDepthClearBin()
+    {
+        static const bool added = [] {
+            osg::ref_ptr<osgUtil::RenderBin> bin(new osgUtil::RenderBin);
+            bin->setDrawCallback(new VrDepthClearCallback);
+            osgUtil::RenderBin::addRenderBinPrototype("VRDepthClear", bin);
+            return true;
+        }();
+        (void)added;
+    }
+
+    void applyOverlayPass(osg::StateSet& stateset, OverlayPass pass)
+    {
+        const unsigned int overrideBits = osg::StateAttribute::ON | osg::StateAttribute::OVERRIDE;
+
+        if (pass == OverlayPass::Inherit)
+        {
+            stateset.removeAttribute(osg::StateAttribute::DEPTH);
+            stateset.removeMode(GL_DEPTH_TEST);
+            stateset.setRenderBinToInherit();
+            return;
+        }
+
+        if (pass == OverlayPass::Pointer || pass == OverlayPass::Wrist || pass == OverlayPass::WristForeground)
+        {
+            osg::ref_ptr<osg::Depth> depth = new SceneUtil::AutoDepth(osg::Depth::ALWAYS, 0.0, 1.0, false);
+            stateset.setAttributeAndModes(depth, overrideBits);
+            stateset.setMode(GL_DEPTH_TEST, overrideBits);
+            int bin = MWRender::RenderBin_VRPointer;
+            if (pass == OverlayPass::Wrist)
+                bin = MWRender::RenderBin_VRWrist;
+            else if (pass == OverlayPass::WristForeground)
+                bin = MWRender::RenderBin_VRWristForeground;
+            stateset.setRenderBinDetails(bin, "RenderBin", osg::StateSet::OVERRIDE_PROTECTED_RENDERBIN_DETAILS);
+            return;
+        }
+
+        ensureVrDepthClearBin();
+        const bool writeDepth = (pass == OverlayPass::Hands);
+        osg::ref_ptr<osg::Depth> depth = new SceneUtil::AutoDepth(osg::Depth::LEQUAL, 0.0, 1.0, writeDepth);
+        stateset.setAttributeAndModes(depth, overrideBits);
+        stateset.setMode(GL_DEPTH_TEST, overrideBits);
+        // No PROTECTED: wrist children must be able to move to a later bin.
+        stateset.setRenderBinDetails(MWRender::RenderBin_3DGUI, "VRDepthClear", osg::StateSet::OVERRIDE_RENDERBIN_DETAILS);
+    }
+
     void VRGUIManager::initScene()
     {
         auto stateset = mGeometries->getOrCreateStateSet();
         stateset->setMode(GL_BLEND, osg::StateAttribute::ON);
         stateset->setAttributeAndModes(new osg::BlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA));
-        stateset->setRenderingHint(osg::StateSet::TRANSPARENT_BIN);
+        applyOverlayPass(*stateset, OverlayPass::Menu);
         // assign large value to effectively turn off fog
         // shaders don't respect glDisable(GL_FOG)
         osg::ref_ptr<osg::Fog> fog(new osg::Fog);
@@ -881,6 +1078,23 @@ namespace MWVR
         std::scoped_lock lock(mMutex);
         for (auto& it : mLayers)
             it.second->updatePose();
+
+        auto hudIt = mLayers.find("HUD_3D");
+        auto drownIt = mLayers.find("DrowningBar");
+        if (hudIt == mLayers.end() || drownIt == mLayers.end())
+            return;
+
+        auto& hud = *hudIt->second;
+        auto& drown = *drownIt->second;
+        if (!drown.visible() || drown.mVrLayer)
+            return;
+
+        drown.mTransform->setAttitude(hud.mTransform->getAttitude());
+        osg::Vec3f position = hud.mTransform->getPosition();
+        const osg::Vec3f towardViewer = hud.mTransform->getAttitude() * osg::Vec3f(0.f, -1.f, 0.f);
+        position += towardViewer * (0.012f * Constants::UnitsPerMeter);
+        drown.mTransform->setPosition(position);
+        drown.mTransform->setNodeMask(hud.mTransform->getNodeMask());
     }
 
     void VRGUIManager::updateFocus(osg::Node* focusNode, osg::Vec3f hitPoint)

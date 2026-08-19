@@ -3,6 +3,7 @@
 #include "vrutil.hpp"
 
 #include <osg/BlendFunc>
+#include <osg/Depth>
 #include <osg/Drawable>
 #include <osg/Fog>
 #include <osg/LightModel>
@@ -103,12 +104,20 @@ namespace MWVR
         mSpaceTransform = new VR::SpaceTransform();
         mSpaceTransform->setNodeMask(MWRender::VisMask::Mask_Pointer);
         mSpaceTransform->setName("VR Pointer deformation");
-        mCrosshair = std::make_unique<Crosshair>(mSpaceTransform, osg::Vec3f(1.f, 0.f, 0.f), 1.f, 0.f, true);
+        mCrosshair = std::make_unique<Crosshair>(mSpaceTransform, osg::Vec3f(0.82f, 0.72f, 0.42f), 1.f, 0.f, true);
+        applyOverlayPass(*mCrosshair->mTransform->getOrCreateStateSet(), OverlayPass::Pointer);
         mCrosshair->show();
         mRoot->addChild(mSpaceTransform);
     }
 
     UserPointer::~UserPointer() {}
+
+    Stereo::Pose UserPointer::getPose() const
+    {
+        if (!mSpaceTransform || mSpaceTransform->getNumParents() == 0)
+            return {};
+        return Util::getNodePose(mSpaceTransform);
+    }
 
     void UserPointer::setSource(std::shared_ptr<VR::Space> space)
     {
@@ -206,7 +215,25 @@ namespace MWVR
     void UserPointer::update()
     {
         auto pose = Util::getNodePose(mSpaceTransform);
-        mDistanceToPointerTarget = Util::getPoseTarget(mPointerRay, pose, true, MWRender::Mask_3DGUI_NonIntersectable);
+
+        // Prefer pickable 3D GUI over world geometry so NPCs/walls do not steal menu clicks.
+        MWRender::RayResult guiRay;
+        const uint32_t ignoreAllBut3DGUI = ~static_cast<uint32_t>(MWRender::Mask_3DGUI);
+        const float guiDistance = Util::getPoseTarget(guiRay, pose, true, ignoreAllBut3DGUI);
+        const bool hitGui
+            = guiRay.mHit && guiRay.mHitNode && guiRay.mHitNode->getName() == "VRGUILayer";
+
+        if (hitGui)
+        {
+            mPointerRay = guiRay;
+            mDistanceToPointerTarget = guiDistance;
+        }
+        else
+        {
+            mDistanceToPointerTarget = Util::getPoseTarget(mPointerRay, pose, true,
+                MWRender::Mask_3DGUI | MWRender::Mask_3DGUI_NonIntersectable);
+        }
+
         // Make a ref-counted copy of the target node to ensure the object's lifetime this frame.
         mPointerTarget = mPointerRay.mHitNode;
 
@@ -223,7 +250,10 @@ namespace MWVR
             mCrosshair->setOffset(2.f * mDistanceToPointerTarget / 3.f);
             mCrosshair->show();
 
-            MWVR::VRGUIManager::instance().updateFocus(mPointerRay.mHitNode, mPointerRay.mHitPointLocal);
+            if (hitGui)
+                MWVR::VRGUIManager::instance().updateFocus(mPointerRay.mHitNode, mPointerRay.mHitPointLocal);
+            else
+                MWVR::VRGUIManager::instance().updateFocus(nullptr, osg::Vec3(0, 0, 0));
         }
         else
         {

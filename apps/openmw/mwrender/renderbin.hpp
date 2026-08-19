@@ -15,6 +15,10 @@ namespace MWRender
         RenderBin_FirstPerson = 12,
         RenderBin_SunGlare = 13,
         RenderBin_Distortion = 14,
+        RenderBin_3DGUI = 100, // VR hands+menus after a depth clear, so they sit on top of the world
+        RenderBin_VRWrist = 101, // wrist HUD/tooltip: on top of hands and windows
+        RenderBin_VRWristForeground = 102, // drowning bar and other HUD companions
+        RenderBin_VRPointer = 103, // laser always on top of menus
     };
 
 }

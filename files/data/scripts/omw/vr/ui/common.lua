@@ -354,6 +354,12 @@ configHUD3D.center = util.vector2(0, 0.5)
 configHUD3D.space = 'LeftWristTop'
 layerConfig.HUD_3D = configHUD3D
 
+local configDrowningBar = createDefaultConfig(0, true)
+configDrowningBar.extent = util.vector2(0.033, 0.033)
+configDrowningBar.center = util.vector2(0, 0.5)
+configDrowningBar.space = configHUD3D.space
+layerConfig.DrowningBar = configDrowningBar
+
 local configTooltip = createDefaultConfig(0, true)
 configTooltip.extent = util.vector2(0.033, 0.033)
 configTooltip.space = 'RightWristTop'
@@ -377,6 +383,8 @@ local function updateSpacesSettings()
     
     setLayerConfigIfNotOverridden('HUD_3D', configHUD3D)
     setLayerConfigIfNotOverridden('Tooltip', configTooltip)
+    configDrowningBar.space = configHUD3D.space
+    setLayerConfigIfNotOverridden('DrowningBar', configDrowningBar)
 end
 spacesSection:subscribe(async:callback(updateSpacesSettings))
 

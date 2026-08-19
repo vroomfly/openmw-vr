@@ -10,6 +10,7 @@
 #include <osg/Camera>
 #include <osg/Geometry>
 #include <osg/PositionAttitudeTransform>
+#include <osg/StateSet>
 #include <osg/TexMat>
 #include <osg/Texture2D>
 
@@ -56,6 +57,18 @@ namespace MWVR
         bool autoSize; //!< How to size the layer
         std::string space;
     };
+
+    enum class OverlayPass
+    {
+        Inherit, // world depth and default bin
+        Hands, // after the world, write depth so meshes self-occlude
+        Menu, // after the world, test against hands, do not write
+        Wrist, // always on top of hands/windows; hidden when not facing the player
+        WristForeground, // HUD companions (drowning bar) in front of the wrist menu
+        Pointer, // always on top of menus
+    };
+
+    void applyOverlayPass(osg::StateSet& stateset, OverlayPass pass);
 
     /// \brief A single VR GUI Quad.
     ///
@@ -105,6 +118,8 @@ namespace MWVR
 
         void setForceVisible(bool visible) { mForceVisible = visible; }
         void setPickable(bool pickable);
+
+        bool isWristAttached() const;
 
     public:
         std::optional<LayerConfig> mConfig;

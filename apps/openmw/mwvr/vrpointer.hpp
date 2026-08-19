@@ -3,6 +3,7 @@
 
 #include "../mwrender/renderingmanager.hpp"
 
+#include <components/stereo/types.hpp>
 #include <components/vr/space.hpp>
 
 #include <osg/Node>
@@ -64,6 +65,7 @@ namespace MWVR
         void setSource(std::shared_ptr<VR::Space> space);
         // bool enabled() const { return !!mSource; };
         float distanceToPointerTarget() const { return mDistanceToPointerTarget; }
+        Stereo::Pose getPose() const;
         void activate();
         void update();
 

@@ -334,6 +334,11 @@ namespace MWVR
         // OpenMW assumes all input will come via SDL which i often violate.
         // This keeps player controls correctly enabled for my purposes.
         mBindingsManager->setPlayerControlsEnabled(!guiMode);
+
+        // While a GUI is open, draw hands after the world (depth-cleared) so they
+        // are not buried in walls, but still depth-test against menus.
+        if (auto* anim = MWVR::Util::getPlayerAnimation())
+            anim->setWorldOverlay(guiMode);
     }
 
     void VRInputManager::onSpaceUpdate()

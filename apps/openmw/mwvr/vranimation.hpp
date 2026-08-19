@@ -56,6 +56,9 @@ namespace MWVR
         /// Enable pointers
         void enablePointers(bool left, bool right);
 
+        /// Draw first-person hands on top of the world/menus, or restore world depth.
+        void setWorldOverlay(bool overlay);
+
         void setEnableCrosshairs(bool enable);
 
         void updateLocalSpaceWorldPose();

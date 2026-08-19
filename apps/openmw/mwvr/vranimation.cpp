@@ -729,6 +729,14 @@ namespace MWVR
         stateSet->setMode(GL_CULL_FACE, osg::StateAttribute::OFF | osg::StateAttribute::OVERRIDE);
     }
 
+    void VRAnimation::setWorldOverlay(bool overlay)
+    {
+        if (!mObjectRoot)
+            return;
+        applyOverlayPass(
+            *mObjectRoot->getOrCreateStateSet(), overlay ? OverlayPass::Hands : OverlayPass::Inherit);
+    }
+
     void VRAnimation::updateTrackingControllers()
     {
         for (auto& it : mVrControllers)
