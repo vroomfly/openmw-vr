@@ -9,6 +9,8 @@
 #include <string_view>
 #include <vector>
 
+#include "../mwphysics/vrhandphysics.hpp"
+
 #include <components/misc/rng.hpp>
 #include <components/vfs/pathutil.hpp>
 
@@ -645,7 +647,8 @@ namespace MWBase
 
         virtual float getActivationDistancePlusTelekinesis() = 0;
 
-        virtual void setVRHandPhysics(int handIndex, const osg::Vec3f& position, const osg::Quat& rotation, bool enabled)
+        virtual void setVRHandPhysics(
+            int handIndex, const std::vector<MWPhysics::VRHandBonePhysics>& bones, bool enabled)
             = 0;
 //## VR_PATCH END
     };

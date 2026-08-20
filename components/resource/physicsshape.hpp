@@ -41,6 +41,9 @@ namespace Resource
     {
         CollisionShapePtr mCollisionShape;
         CollisionShapePtr mAvoidCollisionShape;
+        // Visual-mesh collider used so dynamic items can rest on furniture details (shelf boards)
+        // when the NIF's RootCollisionNode is a simplified solid hull for walking.
+        CollisionShapePtr mItemCollisionShape;
 
         // Used for actors and projectiles. mCollisionShape is used for actors only when we need to autogenerate
         // collision box for creatures. For now, use one file <-> one resource for simplicity.

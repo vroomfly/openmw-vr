@@ -13,8 +13,11 @@
 #include <components/resource/physicsshape.hpp>
 #include <components/sceneutil/positionattitudetransform.hpp>
 
+#include "../mwmechanics/actorutil.hpp"
 #include "../mwmechanics/creaturestats.hpp"
 #include "../mwworld/class.hpp"
+
+#include <components/vr/vr.hpp>
 
 #include "joltlayers.hpp"
 #include "mtphysics.hpp"
@@ -66,6 +69,13 @@ namespace MWPhysics
             if (mOriginalHalfExtents.length2() == 0.f)
                 Log(Debug::Error) << "Error: Failed to calculate bounding box for actor \""
                                   << ptr.getCellRef().getRefId() << "\".";
+        }
+
+        // In VR the vanilla NPC cylinder is wider than the visible body, so you get stuck ~0.5 m from walls.
+        if (VR::getVR() && ptr == MWMechanics::getPlayer())
+        {
+            mOriginalHalfExtents.x() *= 0.5f;
+            mOriginalHalfExtents.y() *= 0.5f;
         }
 
         if ((mMeshTranslation.x() == 0.0 && mMeshTranslation.y() == 0.0)
@@ -149,7 +159,7 @@ namespace MWPhysics
     JPH::ObjectLayer Actor::getCollisionMask() const
     {
         std::scoped_lock lock(mMutex);
-        JPH::ObjectLayer collisionMask = Layers::WORLD | Layers::HEIGHTMAP;
+        JPH::ObjectLayer collisionMask = Layers::WORLD | Layers::HEIGHTMAP | Layers::ACTOR_WORLD;
         if (mExternalCollisionMode)
             collisionMask |= Layers::ACTOR | Layers::PROJECTILE | Layers::DOOR;
         if (mCanWaterWalk)

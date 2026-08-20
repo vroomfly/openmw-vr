@@ -811,8 +811,18 @@
                         <Property key="Caption" value="Show 3D Crosshairs"/>
                     </Widget>
                 </Widget>
+                <Widget type="HBox" skin="" position="14 114 320 24">
+                    <Widget type="AutoSizedButton" skin="MW_Button" position="0 0 24 24" align="Left Top">
+                        <UserString key="SettingCategory" value="VR"/>
+                        <UserString key="SettingName" value="show physics colliders"/>
+                        <UserString key="SettingType" value="CheckButton"/>
+                    </Widget>
+                    <Widget type="AutoSizedTextBox" skin="SandText" position="28 4 220 16" align="Left Top">
+                        <Property key="Caption" value="Show physics colliders"/>
+                    </Widget>
+                </Widget>
                 
-                <Widget type="HBox" skin="" position="14 114 260 24">
+                <Widget type="HBox" skin="" position="14 144 260 24">
                     <Widget type="AutoSizedButton" skin="MW_Button" position="0 0 24 24" align="Left Top">
                         <UserString key="SettingCategory" value="VR"/>
                         <UserString key="SettingName" value="mirror texture"/>
@@ -822,7 +832,7 @@
                         <Property key="Caption" value="Show mirror texture"/>
                     </Widget>
                 </Widget>
-                <Widget type="Widget" skin="" position="34 144 300 230">
+                <Widget type="Widget" skin="" position="34 174 300 230">
                     <Widget type="HBox" skin="" position="4 0 350 24">
                         <Widget type="ComboBox" skin="MW_ComboBox" position="0 0 85 24" align="Left Top" name="VRMirrorTextureEye">
                             <Property key="AddItem" value="Left"/>
@@ -845,10 +855,10 @@
                     </Widget>
                 </Widget>
                 
-                <Widget type="TextBox" skin="NormalText" position="14 214 352 18" align="Left Top">
+                <Widget type="TextBox" skin="NormalText" position="14 244 352 18" align="Left Top">
                     <Property key="Caption" value="Hands offset"/>
                 </Widget>
-                <Widget type="HBox" skin="" position="42 244 900 24">
+                <Widget type="HBox" skin="" position="42 274 900 24">
                     <Widget type="TextBox" skin="NormalText" position="0 0 64 13" name="HandsOffsetX">
                         <Property key="Caption" value=""/>
                     </Widget>
@@ -863,7 +873,7 @@
                         <UserString key="SettingLabelCaption" value="x (%s)"/>
                     </Widget>
                 </Widget>
-                <Widget type="HBox" skin="" position="42 274 900 24">
+                <Widget type="HBox" skin="" position="42 304 900 24">
                     <Widget type="TextBox" skin="NormalText" position="0 0 64 13" name="HandsOffsetY">
                         <Property key="Caption" value=""/>
                     </Widget>
@@ -878,7 +888,7 @@
                         <UserString key="SettingLabelCaption" value="y (%s)"/>
                     </Widget>
                 </Widget>
-                <Widget type="HBox" skin="" position="42 304 900 24">
+                <Widget type="HBox" skin="" position="42 334 900 24">
                     <Widget type="TextBox" skin="NormalText" position="0 0 64 13" name="HandsOffsetZ">
                         <Property key="Caption" value=""/>
                     </Widget>

@@ -10,6 +10,7 @@
 #include <span>
 #include <unordered_map>
 #include <variant>
+#include <vector>
 
 #include <Jolt/Jolt.h>
 #include <Jolt/Physics/Body/BodyID.h>
@@ -25,6 +26,7 @@
 
 #include "joltlisteners.hpp"
 #include "raycasting.hpp"
+#include "vrhandphysics.hpp"
 
 namespace JPH
 {
@@ -41,6 +43,7 @@ namespace osg
     class Group;
     class Object;
     class Stats;
+    class Geometry;
 }
 
 namespace MWRender
@@ -274,7 +277,8 @@ namespace MWPhysics
         bool toggleDebugRendering();
 
         // ## VR_PATCH BEGIN
-        void setVRHandPhysics(int handIndex, const osg::Vec3f& position, const osg::Quat& rotation, bool enabled);
+        void setVRHandPhysics(
+            int handIndex, const std::vector<VRHandBonePhysics>& bones, bool enabled);
         // ## VR_PATCH END
 
         void reportCollision(const osg::Vec3f& position, const osg::Vec3f& normal);
@@ -309,6 +313,7 @@ namespace MWPhysics
         void ensureVRHandBodies();
         void updateVRHandBodies(float dt);
         void destroyVRHandBodies();
+        void updateItemPhysicsDebug();
 
         void prepareSimulation(bool willSimulate, std::vector<Simulation>& simulations);
 
@@ -334,13 +339,18 @@ namespace MWPhysics
         using ProjectileMap = std::map<int, std::shared_ptr<Projectile>>;
         ProjectileMap mProjectiles;
 
-        struct VRHandCollider
+        struct VRHandBoneBody
         {
             JPH::Body* mBody = nullptr;
-            osg::Vec3f mPosition;
-            osg::Quat mRotation{ 0.f, 0.f, 0.f, 1.f };
-            bool mEnabled = false;
+            VRHandBonePhysics mPart;
+            float mFittedHalfLength = 0.f;
+            float mFittedRadius = 0.f;
             bool mInitialized = false;
+        };
+        struct VRHandCollider
+        {
+            std::vector<VRHandBoneBody> mBones;
+            bool mEnabled = false;
         };
         std::array<VRHandCollider, 2> mVRHands;
 
@@ -362,6 +372,8 @@ namespace MWPhysics
         std::unique_ptr<MWRender::JoltDebugDrawer> mJoltDebugDrawer;
 
         osg::ref_ptr<osg::Group> mParentNode;
+        osg::ref_ptr<osg::Group> mItemPhysicsDebugRoot;
+        osg::ref_ptr<osg::Geometry> mItemPhysicsDebugGeom;
 
         float mPhysicsDt;
 

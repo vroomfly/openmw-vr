@@ -113,7 +113,7 @@ namespace MWPhysics
 
         const std::uint32_t broadPhaseMask = 1u << static_cast<std::uint32_t>(BroadPhaseLayers::WORLD.GetValue());
         MaskedBroadPhaseLayerFilter broadphaseLayerFilter(broadPhaseMask);
-        MaskedObjectLayerFilter objectLayerFilter(Layers::WORLD | Layers::HEIGHTMAP);
+        MaskedObjectLayerFilter objectLayerFilter(Layers::WORLD | Layers::HEIGHTMAP | Layers::ACTOR_WORLD);
 
         // Cast ray and return closest hit.
         JPH::RayCastResult hit;

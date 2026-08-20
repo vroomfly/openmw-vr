@@ -572,7 +572,7 @@ namespace MWPhysics
             return true;
         const std::uint32_t broadPhaseMask = 1u << broadPhaseLayer;
         MaskedBroadPhaseLayerFilter broadphaseLayerFilter(broadPhaseMask);
-        MaskedObjectLayerFilter objectLayerFilter(Layers::WORLD | Layers::HEIGHTMAP | Layers::DOOR);
+        MaskedObjectLayerFilter objectLayerFilter(Layers::WORLD | Layers::HEIGHTMAP | Layers::DOOR | Layers::ACTOR_WORLD);
 
         JPH::RayCastResult ioHit;
         const bool didRayHit

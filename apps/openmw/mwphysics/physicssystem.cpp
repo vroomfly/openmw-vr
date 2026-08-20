@@ -9,8 +9,13 @@
 #include <memory>
 #include <vector>
 
+#include <osg/Depth>
+#include <osg/Fog>
+#include <osg/Geometry>
 #include <osg/Group>
+#include <osg/Material>
 #include <osg/Math>
+#include <osg/PrimitiveSet>
 #include <osg/Stats>
 #include <osg/Timer>
 
@@ -19,6 +24,7 @@
 #include <Jolt/Core/JobSystemThreadPool.h>
 #include <Jolt/Core/TempAllocator.h>
 #include <Jolt/Jolt.h>
+#include <Jolt/Physics/Body/Body.h>
 #include <Jolt/Physics/Body/BodyActivationListener.h>
 #include <Jolt/Physics/Body/BodyCreationSettings.h>
 #include <Jolt/Physics/Body/BodyFilter.h>
@@ -27,6 +33,12 @@
 #include <Jolt/Physics/Collision/CollisionCollectorImpl.h>
 #include <Jolt/Physics/Collision/RayCast.h>
 #include <Jolt/Physics/Collision/CollideShape.h>
+#include <Jolt/Physics/Collision/Shape/BoxShape.h>
+#include <Jolt/Physics/Collision/Shape/CapsuleShape.h>
+#include <Jolt/Physics/Collision/Shape/DecoratedShape.h>
+#include <Jolt/Physics/Collision/Shape/RotatedTranslatedShape.h>
+#include <Jolt/Physics/Collision/Shape/ScaledShape.h>
+#include <Jolt/Physics/Collision/Shape/Shape.h>
 #include <Jolt/Physics/Collision/Shape/SphereShape.h>
 #include <Jolt/Physics/Collision/Shape/TaperedCylinderShape.h>
 #include <Jolt/Physics/Collision/ShapeCast.h>
@@ -46,7 +58,10 @@
 #include <components/misc/strings/conversion.hpp>
 #include <components/resource/physicsshapemanager.hpp>
 #include <components/resource/resourcesystem.hpp>
+#include <components/resource/scenemanager.hpp>
+#include <components/sceneutil/depth.hpp>
 #include <components/sceneutil/positionattitudetransform.hpp>
+#include <components/sceneutil/shadow.hpp>
 #include <components/settings/values.hpp>
 
 #include "../mwbase/environment.hpp"
@@ -61,6 +76,8 @@
 #include "../mwworld/player.hpp"
 
 #include "../mwrender/joltdebugdraw.hpp"
+#include "../mwrender/renderbin.hpp"
+#include "../mwrender/vismask.hpp"
 
 #include "../mwworld/class.hpp"
 #include "../mwworld/refdata.hpp"
@@ -142,10 +159,11 @@ namespace
             inCenterOfMassTransform2, ioCollideShapeSettings, ioCollector, inShapeFilter);
     }
 
-    constexpr std::array<JPH::ObjectLayer, 11> sRaycastObjectLayers = { MWPhysics::Layers::WORLD,
+    constexpr std::array<JPH::ObjectLayer, 14> sRaycastObjectLayers = { MWPhysics::Layers::WORLD,
         MWPhysics::Layers::DOOR, MWPhysics::Layers::ACTOR, MWPhysics::Layers::HEIGHTMAP, MWPhysics::Layers::PROJECTILE,
         MWPhysics::Layers::WATER, MWPhysics::Layers::CAMERA_ONLY, MWPhysics::Layers::VISUAL_ONLY,
-        MWPhysics::Layers::DYNAMIC_WORLD, MWPhysics::Layers::DEBRIS, MWPhysics::Layers::SENSOR };
+        MWPhysics::Layers::DYNAMIC_WORLD, MWPhysics::Layers::DEBRIS, MWPhysics::Layers::SENSOR, MWPhysics::Layers::HAND,
+        MWPhysics::Layers::ACTOR_WORLD, MWPhysics::Layers::ITEM_MESH };
 
     int getQueryObjectMask(int mask, int group)
     {
@@ -361,6 +379,10 @@ namespace MWPhysics
         mResourceSystem->removeResourceManager(mShapeManager.get());
         mWaterInstance.reset();
         destroyVRHandBodies();
+        if (mItemPhysicsDebugRoot && mParentNode)
+            mParentNode->removeChild(mItemPhysicsDebugRoot);
+        mItemPhysicsDebugGeom = nullptr;
+        mItemPhysicsDebugRoot = nullptr;
         mTaskScheduler->releaseSharedStates();
         mHeightFields.clear();
         mObjects.clear();
@@ -428,7 +450,8 @@ namespace MWPhysics
     std::pair<MWWorld::Ptr, osg::Vec3f> PhysicsSystem::getHitContact(const MWWorld::ConstPtr& actor,
         const osg::Vec3f& origin, const osg::Quat& orient, float queryDistance)
     {
-        const int hitmask = Layers::WORLD | Layers::DOOR | Layers::HEIGHTMAP | Layers::ACTOR;
+        const int hitmask
+            = Layers::WORLD | Layers::DOOR | Layers::HEIGHTMAP | Layers::ACTOR | Layers::ACTOR_WORLD;
         RayCastingResult result = castRay(origin, origin + (orient * osg::Vec3f(0.0f, queryDistance, 0.0f)), { actor },
             {}, hitmask, Layers::ACTOR);
 
@@ -1288,38 +1311,88 @@ namespace MWPhysics
         }
     }
 
-    void PhysicsSystem::setVRHandPhysics(int handIndex, const osg::Vec3f& position, const osg::Quat& rotation, bool enabled)
+    void PhysicsSystem::setVRHandPhysics(
+        int handIndex, const std::vector<VRHandBonePhysics>& bones, bool enabled)
     {
         if (handIndex < 0 || handIndex > 1)
             return;
         VRHandCollider& hand = mVRHands[static_cast<std::size_t>(handIndex)];
-        hand.mPosition = position;
-        hand.mRotation = rotation;
         hand.mEnabled = enabled;
+        while (hand.mBones.size() > bones.size())
+        {
+            VRHandBoneBody& bone = hand.mBones.back();
+            if (bone.mBody && mTaskScheduler)
+            {
+                mTaskScheduler->removeCollisionObject(bone.mBody);
+                mTaskScheduler->destroyCollisionObject(bone.mBody);
+            }
+            hand.mBones.pop_back();
+        }
+        while (hand.mBones.size() < bones.size())
+            hand.mBones.emplace_back();
+        for (std::size_t i = 0; i < bones.size(); ++i)
+            hand.mBones[i].mPart = bones[i];
+    }
+
+    namespace
+    {
+        osg::Quat rotationFromY(const osg::Vec3f& direction)
+        {
+            osg::Vec3f dir = direction;
+            if (dir.normalize() < 1.0e-4f)
+                return osg::Quat(0.f, 0.f, 0.f, 1.f);
+            osg::Quat rotation;
+            rotation.makeRotate(osg::Vec3f(0.f, 1.f, 0.f), dir);
+            return rotation;
+        }
+
+        JPH::Ref<JPH::Shape> makeVRBoneCapsule(const VRHandBonePhysics& part)
+        {
+            const float radius = std::clamp(part.mRadius, 0.4f, 4.f);
+            const float halfLength = std::clamp(part.mHalfLength, 0.15f, 8.f);
+            return new JPH::CapsuleShape(halfLength, radius);
+        }
     }
 
     void PhysicsSystem::ensureVRHandBodies()
     {
-        constexpr float handRadius = 14.f;
         JPH::BodyInterface& bodyInterface = mTaskScheduler->getBodyInterface();
         for (VRHandCollider& hand : mVRHands)
         {
-            if (hand.mBody)
-                continue;
+            for (VRHandBoneBody& bone : hand.mBones)
+            {
+                const float radius = std::clamp(bone.mPart.mRadius, 0.4f, 4.f);
+                const float halfLength = std::clamp(bone.mPart.mHalfLength, 0.15f, 8.f);
+                const bool shapeDirty = !bone.mBody
+                    || std::abs(bone.mFittedRadius - radius) > 0.12f
+                    || std::abs(bone.mFittedHalfLength - halfLength) > 0.12f;
 
-            JPH::BodyCreationSettings settings = PhysicsSystemHelpers::makePhysicsBodySettings(
-                new JPH::SphereShape(handRadius), osg::Vec3f(0.f, 0.f, -1.0e6f), osg::Quat(0.f, 0.f, 0.f, 1.f),
-                Layers::HAND, JPH::EMotionType::Kinematic);
-            settings.mAllowSleeping = false;
-            settings.mFriction = 0.8f;
-            settings.mRestitution = 0.05f;
-            settings.mOverrideMassProperties = JPH::EOverrideMassProperties::CalculateInertia;
-            settings.mMassPropertiesOverride.mMass = 200.f;
+                if (!bone.mBody)
+                {
+                    JPH::BodyCreationSettings settings = PhysicsSystemHelpers::makePhysicsBodySettings(
+                        makeVRBoneCapsule(bone.mPart).GetPtr(), osg::Vec3f(0.f, 0.f, -1.0e6f),
+                        osg::Quat(0.f, 0.f, 0.f, 1.f), Layers::HAND, JPH::EMotionType::Kinematic);
+                    settings.mAllowSleeping = false;
+                    settings.mFriction = 0.8f;
+                    settings.mRestitution = 0.05f;
+                    settings.mOverrideMassProperties = JPH::EOverrideMassProperties::CalculateInertia;
+                    settings.mMassPropertiesOverride.mMass = 40.f;
 
-            hand.mBody = mTaskScheduler->createPhysicsBody(settings);
-            hand.mBody->SetUserData(0);
-            mTaskScheduler->addCollisionObject(hand.mBody, false);
-            bodyInterface.DeactivateBody(hand.mBody->GetID());
+                    bone.mBody = mTaskScheduler->createPhysicsBody(settings);
+                    bone.mBody->SetUserData(0);
+                    mTaskScheduler->addCollisionObject(bone.mBody, false);
+                    bodyInterface.DeactivateBody(bone.mBody->GetID());
+                    bone.mFittedRadius = radius;
+                    bone.mFittedHalfLength = halfLength;
+                }
+                else if (shapeDirty)
+                {
+                    JPH::Ref<JPH::Shape> shape = makeVRBoneCapsule(bone.mPart);
+                    bodyInterface.SetShape(bone.mBody->GetID(), shape.GetPtr(), true, JPH::EActivation::DontActivate);
+                    bone.mFittedRadius = radius;
+                    bone.mFittedHalfLength = halfLength;
+                }
+            }
         }
     }
 
@@ -1334,31 +1407,34 @@ namespace MWPhysics
 
         for (VRHandCollider& hand : mVRHands)
         {
-            if (!hand.mBody)
-                continue;
-
-            if (!hand.mEnabled)
+            for (VRHandBoneBody& bone : hand.mBones)
             {
-                if (hand.mInitialized)
+                if (!bone.mBody)
+                    continue;
+
+                if (!hand.mEnabled)
                 {
-                    bodyInterface.SetPositionAndRotation(hand.mBody->GetID(),
-                        JPH::RVec3(0.0, 0.0, -1.0e6), JPH::Quat::sIdentity(), JPH::EActivation::DontActivate);
-                    bodyInterface.DeactivateBody(hand.mBody->GetID());
-                    hand.mInitialized = false;
+                    if (bone.mInitialized)
+                    {
+                        bodyInterface.SetPositionAndRotation(bone.mBody->GetID(),
+                            JPH::RVec3(0.0, 0.0, -1.0e6), JPH::Quat::sIdentity(), JPH::EActivation::DontActivate);
+                        bodyInterface.DeactivateBody(bone.mBody->GetID());
+                        bone.mInitialized = false;
+                    }
+                    continue;
                 }
-                continue;
-            }
 
-            const JPH::RVec3 pos = Misc::Convert::toJolt<JPH::RVec3>(hand.mPosition);
-            const JPH::Quat rot = Misc::Convert::toJolt(hand.mRotation);
-            if (!hand.mInitialized)
-            {
-                bodyInterface.SetPositionAndRotation(hand.mBody->GetID(), pos, rot, JPH::EActivation::Activate);
-                hand.mInitialized = true;
-            }
-            else
-            {
-                bodyInterface.MoveKinematic(hand.mBody->GetID(), pos, rot, kinematicDt);
+                const JPH::RVec3 pos = Misc::Convert::toJolt<JPH::RVec3>(bone.mPart.mPosition);
+                const JPH::Quat rot = Misc::Convert::toJolt(rotationFromY(bone.mPart.mDirection));
+                if (!bone.mInitialized)
+                {
+                    bodyInterface.SetPositionAndRotation(bone.mBody->GetID(), pos, rot, JPH::EActivation::Activate);
+                    bone.mInitialized = true;
+                }
+                else
+                {
+                    bodyInterface.MoveKinematic(bone.mBody->GetID(), pos, rot, kinematicDt);
+                }
             }
         }
     }
@@ -1369,12 +1445,16 @@ namespace MWPhysics
             return;
         for (VRHandCollider& hand : mVRHands)
         {
-            if (!hand.mBody)
-                continue;
-            mTaskScheduler->removeCollisionObject(hand.mBody);
-            mTaskScheduler->destroyCollisionObject(hand.mBody);
-            hand.mBody = nullptr;
-            hand.mInitialized = false;
+            for (VRHandBoneBody& bone : hand.mBones)
+            {
+                if (!bone.mBody)
+                    continue;
+                mTaskScheduler->removeCollisionObject(bone.mBody);
+                mTaskScheduler->destroyCollisionObject(bone.mBody);
+                bone.mBody = nullptr;
+                bone.mInitialized = false;
+            }
+            hand.mBones.clear();
             hand.mEnabled = false;
         }
     }
@@ -1403,8 +1483,145 @@ namespace MWPhysics
             world->moveObject(player->getPtr(), player->getSimulationPosition(), false, false);
     }
 
+    void PhysicsSystem::updateItemPhysicsDebug()
+    {
+        if (!mParentNode)
+            return;
+
+        if (!Settings::vr().mShowPhysicsColliders)
+        {
+            if (mItemPhysicsDebugRoot)
+                mItemPhysicsDebugRoot->setNodeMask(0);
+            return;
+        }
+
+        if (!mItemPhysicsDebugRoot)
+        {
+            mItemPhysicsDebugRoot = new osg::Group;
+            mItemPhysicsDebugRoot->setName("ItemPhysicsDebug");
+            mItemPhysicsDebugRoot->setNodeMask(MWRender::Mask_Pointer);
+            mItemPhysicsDebugRoot->setCullingActive(false);
+
+            osg::StateSet* overlay = mItemPhysicsDebugRoot->getOrCreateStateSet();
+            const unsigned int overrideBits = osg::StateAttribute::ON | osg::StateAttribute::OVERRIDE;
+            osg::ref_ptr<osg::Depth> depth = new SceneUtil::AutoDepth(osg::Depth::ALWAYS, 0.0, 1.0, false);
+            overlay->setAttributeAndModes(depth, overrideBits);
+            overlay->setMode(GL_DEPTH_TEST, overrideBits);
+            overlay->setRenderBinDetails(MWRender::RenderBin_VRPointer, "RenderBin",
+                osg::StateSet::OVERRIDE_PROTECTED_RENDERBIN_DETAILS);
+
+            mItemPhysicsDebugGeom = new osg::Geometry;
+            mItemPhysicsDebugGeom->setName("ItemPhysicsDebugGeometry");
+            mItemPhysicsDebugGeom->setUseDisplayList(false);
+            mItemPhysicsDebugGeom->setUseVertexBufferObjects(true);
+            mItemPhysicsDebugGeom->setDataVariance(osg::Object::DYNAMIC);
+            mItemPhysicsDebugGeom->setCullingActive(false);
+            mItemPhysicsDebugGeom->setVertexArray(new osg::Vec3Array);
+            mItemPhysicsDebugGeom->setColorArray(new osg::Vec4Array, osg::Array::BIND_PER_VERTEX);
+            mItemPhysicsDebugGeom->addPrimitiveSet(new osg::DrawArrays(osg::PrimitiveSet::LINES, 0, 0));
+
+            osg::StateSet* stateset = mItemPhysicsDebugGeom->getOrCreateStateSet();
+            stateset->setMode(GL_LIGHTING, osg::StateAttribute::OFF | osg::StateAttribute::OVERRIDE);
+            stateset->setMode(GL_BLEND, osg::StateAttribute::OFF);
+            osg::ref_ptr<osg::Fog> fog(new osg::Fog);
+            fog->setStart(10000000);
+            fog->setEnd(10000000);
+            stateset->setAttributeAndModes(fog, osg::StateAttribute::OFF | osg::StateAttribute::OVERRIDE);
+            osg::ref_ptr<osg::Material> material = new osg::Material;
+            material->setColorMode(osg::Material::AMBIENT_AND_DIFFUSE);
+            stateset->setAttributeAndModes(material, osg::StateAttribute::ON);
+            SceneUtil::ShadowManager::instance().disableShadowsForStateSet(*stateset);
+            mResourceSystem->getSceneManager()->recreateShaders(mItemPhysicsDebugGeom, "debug");
+
+            mItemPhysicsDebugRoot->addChild(mItemPhysicsDebugGeom);
+            mParentNode->addChild(mItemPhysicsDebugRoot);
+        }
+
+        mItemPhysicsDebugRoot->setNodeMask(MWRender::Mask_Pointer);
+
+        osg::Vec3Array* verts = static_cast<osg::Vec3Array*>(mItemPhysicsDebugGeom->getVertexArray());
+        osg::Vec4Array* colors = static_cast<osg::Vec4Array*>(mItemPhysicsDebugGeom->getColorArray());
+        verts->clear();
+        colors->clear();
+
+        const osg::Vec4f color(1.f, 0.85f, 0.15f, 1.f);
+        auto addLine = [&](const osg::Vec3f& a, const osg::Vec3f& b) {
+            verts->push_back(a);
+            verts->push_back(b);
+            colors->push_back(color);
+            colors->push_back(color);
+        };
+
+        for (const auto& [_, object] : mObjects)
+        {
+            if (!object || !object->isDynamic())
+                continue;
+
+            const JPH::BodyID bodyId = object->getPhysicsBody();
+            if (bodyId.IsInvalid())
+                continue;
+
+            JPH::BodyLockRead lock(mPhysicsSystem.GetBodyLockInterface(), bodyId);
+            if (!lock.Succeeded())
+                continue;
+
+            const JPH::Body& body = lock.GetBody();
+            const JPH::Shape* shape = body.GetShape();
+            if (!shape)
+                continue;
+
+            JPH::Vec3 extraScale = JPH::Vec3::sOne();
+            while (shape->GetType() == JPH::EShapeType::Decorated)
+            {
+                if (const auto* scaled = dynamic_cast<const JPH::ScaledShape*>(shape))
+                    extraScale = extraScale * scaled->GetScale();
+                const auto* decorated = static_cast<const JPH::DecoratedShape*>(shape);
+                shape = decorated->GetInnerShape();
+                if (!shape)
+                    break;
+            }
+            if (!shape)
+                continue;
+
+            JPH::AABox worldBox = body.GetWorldSpaceBounds();
+            worldBox.ExpandBy(JPH::Vec3::sReplicate(1.f));
+            const JPH::RVec3 comPos = body.GetCenterOfMassPosition();
+            JPH::Shape::GetTrianglesContext context;
+            shape->GetTrianglesStart(context, worldBox,
+                JPH::Vec3(static_cast<float>(comPos.GetX()), static_cast<float>(comPos.GetY()),
+                    static_cast<float>(comPos.GetZ())),
+                body.GetRotation(), extraScale);
+
+            constexpr int batch = 64;
+            JPH::Float3 triangles[3 * batch];
+            for (;;)
+            {
+                const int count = shape->GetTrianglesNext(context, batch, triangles);
+                if (count <= 0)
+                    break;
+                for (int i = 0; i < count; ++i)
+                {
+                    const osg::Vec3f a(triangles[i * 3 + 0].x, triangles[i * 3 + 0].y, triangles[i * 3 + 0].z);
+                    const osg::Vec3f b(triangles[i * 3 + 1].x, triangles[i * 3 + 1].y, triangles[i * 3 + 1].z);
+                    const osg::Vec3f c(triangles[i * 3 + 2].x, triangles[i * 3 + 2].y, triangles[i * 3 + 2].z);
+                    addLine(a, b);
+                    addLine(b, c);
+                    addLine(c, a);
+                }
+            }
+        }
+
+        verts->dirty();
+        colors->dirty();
+        osg::DrawArrays* draw = static_cast<osg::DrawArrays*>(mItemPhysicsDebugGeom->getPrimitiveSet(0));
+        draw->setCount(static_cast<GLsizei>(verts->size()));
+        mItemPhysicsDebugGeom->dirtyBound();
+        mItemPhysicsDebugGeom->dirtyDisplayList();
+    }
+
     void PhysicsSystem::debugDraw()
     {
+        updateItemPhysicsDebug();
         if (mDebugDrawEnabled)
             mTaskScheduler->debugDraw();
     }

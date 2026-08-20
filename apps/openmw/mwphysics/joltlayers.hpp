@@ -46,11 +46,17 @@ namespace MWPhysics
 
         // VR tracked hands; kinematic colliders that only shove DYNAMIC_WORLD items
         static constexpr JPH::ObjectLayer HAND = 1 << 11;
+
+        // Simplified furniture hull for walking; does not block dynamic items
+        static constexpr JPH::ObjectLayer ACTOR_WORLD = 1 << 12;
+
+        // Visible furniture triangles so items can rest on shelf boards
+        static constexpr JPH::ObjectLayer ITEM_MESH = 1 << 13;
     }
 
     enum CollisionMask
     {
-        CollisionMask_Default = Layers::WORLD | Layers::HEIGHTMAP | Layers::ACTOR | Layers::DOOR,
+        CollisionMask_Default = Layers::WORLD | Layers::HEIGHTMAP | Layers::ACTOR | Layers::DOOR | Layers::ACTOR_WORLD,
         CollisionMask_AnyPhysical = Layers::WORLD | Layers::HEIGHTMAP | Layers::ACTOR | Layers::DOOR
             | Layers::PROJECTILE | Layers::WATER | Layers::DYNAMIC_WORLD | Layers::HAND,
     };
@@ -119,6 +125,8 @@ namespace MWPhysics
             switch (objectLayer)
             {
                 case Layers::WORLD:
+                case Layers::ACTOR_WORLD:
+                case Layers::ITEM_MESH:
                     return broadPhaseLayer == BroadPhaseLayers::MOVING;
                 case Layers::ACTOR:
                 case Layers::PROJECTILE:
@@ -159,20 +167,28 @@ namespace MWPhysics
                     return inObject2 == Layers::DYNAMIC_WORLD || inObject2 == Layers::ACTOR
                         || inObject2 == Layers::PROJECTILE || inObject2 == Layers::DEBRIS;
 
+                case Layers::ACTOR_WORLD:
+                    return inObject2 == Layers::ACTOR || inObject2 == Layers::PROJECTILE || inObject2 == Layers::DEBRIS;
+
+                case Layers::ITEM_MESH:
+                    return inObject2 == Layers::DYNAMIC_WORLD;
+
                 case Layers::DYNAMIC_WORLD:
                     return inObject2 == Layers::WORLD || inObject2 == Layers::HEIGHTMAP || inObject2 == Layers::DOOR
                         || inObject2 == Layers::WATER || inObject2 == Layers::PROJECTILE
-                        || inObject2 == Layers::DYNAMIC_WORLD || inObject2 == Layers::HAND;
+                        || inObject2 == Layers::DYNAMIC_WORLD || inObject2 == Layers::HAND
+                        || inObject2 == Layers::ITEM_MESH;
 
                 case Layers::PROJECTILE:
                     return inObject2 == Layers::WORLD || inObject2 == Layers::HEIGHTMAP || inObject2 == Layers::DOOR
                         || inObject2 == Layers::WATER || inObject2 == Layers::ACTOR || inObject2 == Layers::PROJECTILE
-                        || inObject2 == Layers::DYNAMIC_WORLD || inObject2 == Layers::SENSOR;
+                        || inObject2 == Layers::DYNAMIC_WORLD || inObject2 == Layers::SENSOR
+                        || inObject2 == Layers::ACTOR_WORLD;
 
                 case Layers::ACTOR:
                     return inObject2 == Layers::WORLD || inObject2 == Layers::HEIGHTMAP || inObject2 == Layers::DOOR
                         || inObject2 == Layers::WATER || inObject2 == Layers::ACTOR || inObject2 == Layers::PROJECTILE
-                        || inObject2 == Layers::SENSOR;
+                        || inObject2 == Layers::SENSOR || inObject2 == Layers::ACTOR_WORLD;
 
                 case Layers::HAND:
                     return inObject2 == Layers::DYNAMIC_WORLD;

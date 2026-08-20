@@ -7,6 +7,8 @@
 #include <components/vr/session.hpp>
 #include <components/vr/space.hpp>
 
+#include <osg/Geometry>
+#include <osg/Group>
 #include <osg/MatrixTransform>
 
 namespace MWVR
@@ -105,6 +107,8 @@ namespace MWVR
         osg::ref_ptr<osg::MatrixTransform> mModelOffset;
         osg::ref_ptr<osg::MatrixTransform> mWeaponDirectionTransform;
         osg::ref_ptr<osg::MatrixTransform> mWeaponPointerTransform;
+        osg::ref_ptr<osg::Group> mHandPhysicsDebugRoot;
+        osg::ref_ptr<osg::Geometry> mHandPhysicsDebugGeom;
 
         bool mRecenter = false;
         XrPath mLeftHandPath = XR_NULL_PATH;

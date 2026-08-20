@@ -14,6 +14,7 @@ namespace Resource
         : Object(other, copyOp)
         , mCollisionShape(other.mCollisionShape)
         , mAvoidCollisionShape(other.mAvoidCollisionShape)
+        , mItemCollisionShape(other.mItemCollisionShape)
         , mCollisionBox(other.mCollisionBox)
         , mAnimatedShapes(other.mAnimatedShapes)
         , mCollisionSwitches(other.mCollisionSwitches)

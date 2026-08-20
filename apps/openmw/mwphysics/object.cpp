@@ -13,13 +13,21 @@
 #include <components/resource/physicsshape.hpp>
 #include <components/sceneutil/positionattitudetransform.hpp>
 
+#include <osg/Matrixd>
+#include <osg/Quat>
+
 #include "../mwworld/class.hpp"
 
+#include <Jolt/Physics/Body/Body.h>
 #include <Jolt/Physics/Body/BodyCreationSettings.h>
 #include <Jolt/Physics/Collision/Shape/BoxShape.h>
+#include <Jolt/Physics/Collision/Shape/CompoundShape.h>
+#include <Jolt/Physics/Collision/Shape/ConvexHullShape.h>
+#include <Jolt/Physics/Collision/Shape/DecoratedShape.h>
 #include <Jolt/Physics/Collision/Shape/MutableCompoundShape.h>
 #include <Jolt/Physics/Collision/Shape/RotatedTranslatedShape.h>
 #include <Jolt/Physics/Collision/Shape/ScaledShape.h>
+#include <Jolt/Physics/Collision/Shape/Shape.h>
 
 namespace MWPhysics
 {
@@ -30,11 +38,132 @@ namespace MWPhysics
 
         constexpr float sMinDynamicHalfExtent = 2.f;
 
+        JPH::Ref<JPH::Shape> makeBoxItemShape(osg::Vec3f halfExtents, osg::Vec3f center)
+        {
+            halfExtents.x() = std::max(halfExtents.x(), sMinDynamicHalfExtent);
+            halfExtents.y() = std::max(halfExtents.y(), sMinDynamicHalfExtent);
+            halfExtents.z() = std::max(halfExtents.z(), sMinDynamicHalfExtent);
+
+            JPH::Ref<JPH::Shape> box = new JPH::BoxShape(Misc::Convert::toJolt<JPH::Vec3>(halfExtents));
+            if (center.length2() > 0.01f)
+                return new JPH::RotatedTranslatedShape(
+                    Misc::Convert::toJolt<JPH::Vec3>(center), JPH::Quat::sIdentity(), box.GetPtr());
+            return box;
+        }
+
+        osg::Matrixd subShapeOriginTransform(const JPH::CompoundShape::SubShape& subShape)
+        {
+            const JPH::Quat rot = subShape.GetRotation();
+            const JPH::Vec3 origin = subShape.GetPositionCOM() - rot * subShape.mShape->GetCenterOfMass();
+            osg::Matrixd trans;
+            trans.makeRotate(osg::Quat(rot.GetX(), rot.GetY(), rot.GetZ(), rot.GetW()));
+            trans.setTrans(osg::Vec3f(origin.GetX(), origin.GetY(), origin.GetZ()));
+            return trans;
+        }
+
+        void collectShapePoints(const JPH::Shape& shape, JPH::Array<JPH::Vec3>& points, const osg::Matrixd& transform)
+        {
+            if (shape.GetType() == JPH::EShapeType::Compound)
+            {
+                const auto& compound = static_cast<const JPH::CompoundShape&>(shape);
+                for (JPH::uint i = 0; i < compound.GetNumSubShapes(); ++i)
+                {
+                    const auto& sub = compound.GetSubShape(i);
+                    collectShapePoints(*sub.mShape, points, subShapeOriginTransform(sub) * transform);
+                }
+                return;
+            }
+
+            if (const auto* scaled = dynamic_cast<const JPH::ScaledShape*>(&shape))
+            {
+                collectShapePoints(*scaled->GetInnerShape(), points,
+                    osg::Matrixd::scale(Misc::Convert::toOsg(scaled->GetScale())) * transform);
+                return;
+            }
+
+            if (const auto* rotated = dynamic_cast<const JPH::RotatedTranslatedShape*>(&shape))
+            {
+                const JPH::Quat rot = rotated->GetRotation();
+                osg::Matrixd child;
+                child.makeRotate(osg::Quat(rot.GetX(), rot.GetY(), rot.GetZ(), rot.GetW()));
+                child.setTrans(Misc::Convert::toOsg(rotated->GetPosition()));
+                collectShapePoints(*rotated->GetInnerShape(), points, child * transform);
+                return;
+            }
+
+            if (const auto* decorated = dynamic_cast<const JPH::DecoratedShape*>(&shape))
+            {
+                collectShapePoints(*decorated->GetInnerShape(), points, transform);
+                return;
+            }
+
+            JPH::AABox bounds = shape.GetLocalBounds();
+            bounds.ExpandBy(JPH::Vec3::sReplicate(1.f));
+            JPH::Shape::GetTrianglesContext context;
+            shape.GetTrianglesStart(
+                context, bounds, JPH::Vec3::sZero(), JPH::Quat::sIdentity(), JPH::Vec3::sOne());
+
+            constexpr int batch = 256;
+            JPH::Float3 vertices[3 * batch];
+            for (;;)
+            {
+                const int count = shape.GetTrianglesNext(context, batch, vertices);
+                if (count <= 0)
+                    break;
+                points.reserve(points.size() + static_cast<size_t>(count) * 3);
+                for (int i = 0; i < count * 3; ++i)
+                {
+                    const osg::Vec3d world
+                        = osg::Vec3d(vertices[i].x, vertices[i].y, vertices[i].z) * transform;
+                    points.emplace_back(
+                        static_cast<float>(world.x()), static_cast<float>(world.y()), static_cast<float>(world.z()));
+                }
+            }
+        }
+
+        JPH::Ref<JPH::Shape> makeConvexHullFromPoints(JPH::Array<JPH::Vec3> points)
+        {
+            if (points.size() < 4)
+                return nullptr;
+
+            auto tryCreate = [&](float tolerance) -> JPH::Ref<JPH::Shape> {
+                JPH::ConvexHullShapeSettings settings(points, 0.05f);
+                settings.mHullTolerance = tolerance;
+                auto created = settings.Create();
+                if (created.HasError())
+                    return nullptr;
+                return created.Get();
+            };
+
+            if (auto hull = tryCreate(1.0e-3f))
+                return hull;
+            if (auto hull = tryCreate(0.05f))
+                return hull;
+            Log(Debug::Warning) << "Failed to create item convex hull from " << points.size() << " points";
+            return nullptr;
+        }
+
+        JPH::Ref<JPH::Shape> tryMakeConvexHull(const JPH::Shape* shape)
+        {
+            if (!shape)
+                return nullptr;
+            JPH::Array<JPH::Vec3> points;
+            collectShapePoints(*shape, points, osg::Matrixd());
+            return makeConvexHullFromPoints(std::move(points));
+        }
+
         JPH::Ref<JPH::Shape> makeDynamicItemShape(const Resource::PhysicsShapeInstance* shapeInstance)
         {
+            if (shapeInstance)
+            {
+                if (auto hull = tryMakeConvexHull(shapeInstance->mItemCollisionShape.GetPtr()))
+                    return hull;
+                if (auto hull = tryMakeConvexHull(shapeInstance->mCollisionShape.GetPtr()))
+                    return hull;
+            }
+
             osg::Vec3f halfExtents(sMinDynamicHalfExtent, sMinDynamicHalfExtent, sMinDynamicHalfExtent);
             osg::Vec3f center(0.f, 0.f, 0.f);
-
             if (shapeInstance)
             {
                 if (shapeInstance->mCollisionBox.mExtents.length2() > 0.f)
@@ -53,16 +182,7 @@ namespace MWPhysics
                     center = (max + min) * 0.5f;
                 }
             }
-
-            halfExtents.x() = std::max(halfExtents.x(), sMinDynamicHalfExtent);
-            halfExtents.y() = std::max(halfExtents.y(), sMinDynamicHalfExtent);
-            halfExtents.z() = std::max(halfExtents.z(), sMinDynamicHalfExtent);
-
-            JPH::Ref<JPH::Shape> box = new JPH::BoxShape(Misc::Convert::toJolt<JPH::Vec3>(halfExtents));
-            if (center.length2() > 0.01f)
-                return new JPH::RotatedTranslatedShape(
-                    Misc::Convert::toJolt<JPH::Vec3>(center), JPH::Quat::sIdentity(), box.GetPtr());
-            return box;
+            return makeBoxItemShape(halfExtents, center);
         }
     }
 
@@ -89,9 +209,14 @@ namespace MWPhysics
             ? new JPH::ScaledShape(mBasePhysicsShape.GetPtr(), Misc::Convert::toJolt<JPH::Vec3>(mScale))
             : mBasePhysicsShape.GetPtr();
 
+        const bool hasItemMesh = !mDynamic && mShapeInstance && mShapeInstance->mItemCollisionShape
+            && collisionType == Layers::WORLD;
+        const JPH::ObjectLayer mainLayer
+            = hasItemMesh ? Layers::ACTOR_WORLD : static_cast<JPH::ObjectLayer>(collisionType);
+
         const JPH::EMotionType motionType = mDynamic ? JPH::EMotionType::Dynamic : JPH::EMotionType::Static;
         JPH::BodyCreationSettings bodyCreationSettings = PhysicsSystemHelpers::makePhysicsBodySettings(
-            finalShape, mPosition, rotation, static_cast<JPH::ObjectLayer>(collisionType), motionType);
+            finalShape, mPosition, rotation, mainLayer, motionType);
 
         if (mDynamic)
         {
@@ -112,15 +237,35 @@ namespace MWPhysics
             bodyCreationSettings.mOverrideMassProperties = JPH::EOverrideMassProperties::CalculateInertia;
             bodyCreationSettings.mMassPropertiesOverride.mMass = mass;
             bodyCreationSettings.mGravityFactor = 1.0f;
+            bodyCreationSettings.mMotionQuality = JPH::EMotionQuality::LinearCast;
         }
 
         mPhysicsBody = mTaskScheduler->createPhysicsBody(bodyCreationSettings);
         mPhysicsBody->SetUserData(reinterpret_cast<uintptr_t>(this));
         mTaskScheduler->addCollisionObject(mPhysicsBody, false);
+
+        if (hasItemMesh)
+        {
+            mBaseItemShape = mShapeInstance->mItemCollisionShape.GetPtr();
+            JPH::Shape* itemShape = mUsesScaledShape
+                ? new JPH::ScaledShape(mBaseItemShape.GetPtr(), Misc::Convert::toJolt<JPH::Vec3>(mScale))
+                : mBaseItemShape.GetPtr();
+            JPH::BodyCreationSettings itemSettings = PhysicsSystemHelpers::makePhysicsBodySettings(
+                itemShape, mPosition, rotation, Layers::ITEM_MESH, JPH::EMotionType::Static);
+            itemSettings.mFriction = 0.6f;
+            mItemPhysicsBody = mTaskScheduler->createPhysicsBody(itemSettings);
+            mItemPhysicsBody->SetUserData(reinterpret_cast<uintptr_t>(this));
+            mTaskScheduler->addCollisionObject(mItemPhysicsBody, false);
+        }
     }
 
     Object::~Object()
     {
+        if (mItemPhysicsBody)
+        {
+            mTaskScheduler->removeCollisionObject(mItemPhysicsBody);
+            mTaskScheduler->destroyCollisionObject(mItemPhysicsBody);
+        }
         mTaskScheduler->removeCollisionObject(mPhysicsBody);
         mTaskScheduler->destroyCollisionObject(mPhysicsBody);
     }
@@ -179,6 +324,13 @@ namespace MWPhysics
 
             // NOTE: SetShape will destroy the original shape if required, no need to do it after
             bodyInterface.SetShape(getPhysicsBody(), newShape, false, JPH::EActivation::DontActivate);
+            if (mItemPhysicsBody && mBaseItemShape)
+            {
+                JPH::ScaledShape* itemShape
+                    = new JPH::ScaledShape(mBaseItemShape.GetPtr(), Misc::Convert::toJolt<JPH::Vec3>(mScale));
+                bodyInterface.SetShape(
+                    mItemPhysicsBody->GetID(), itemShape, false, JPH::EActivation::DontActivate);
+            }
             mScaleUpdatePending = false;
         }
 
@@ -196,6 +348,12 @@ namespace MWPhysics
                     = mDynamic ? JPH::EActivation::DontActivate : JPH::EActivation::Activate;
                 bodyInterface.SetPositionAndRotation(getPhysicsBody(), Misc::Convert::toJolt<JPH::RVec3>(mPosition),
                     Misc::Convert::toJolt(mRotation), activation);
+                if (mItemPhysicsBody)
+                {
+                    bodyInterface.SetPositionAndRotation(mItemPhysicsBody->GetID(),
+                        Misc::Convert::toJolt<JPH::RVec3>(mPosition), Misc::Convert::toJolt(mRotation),
+                        JPH::EActivation::DontActivate);
+                }
                 mTransformUpdatePending = false;
             }
         }

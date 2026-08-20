@@ -72,6 +72,8 @@ namespace MWPhysics
         bool mScaleUpdatePending = false;
         bool mTransformUpdatePending = false;
         bool mDynamic = false;
+        JPH::Ref<JPH::Shape> mBaseItemShape;
+        JPH::Body* mItemPhysicsBody = nullptr;
         mutable std::mutex mPositionMutex;
         PhysicsTaskScheduler* mTaskScheduler;
         char mCollidedWith;

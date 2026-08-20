@@ -9,11 +9,17 @@
 #include <osg/Depth>
 #include <osg/Drawable>
 #include <osg/Fog>
+#include <osg/Geometry>
 #include <osg/LightModel>
+#include <osg/Material>
+#include <osg/Math>
 #include <osg/MatrixTransform>
 #include <osg/Object>
 #include <osg/PolygonMode>
 #include <osg/PositionAttitudeTransform>
+#include <osg/PrimitiveSet>
+#include <osg/StateSet>
+#include <osg/Uniform>
 
 #include <components/debug/debuglog.hpp>
 
@@ -22,6 +28,7 @@
 #include <components/sceneutil/positionattitudetransform.hpp>
 #include <components/sceneutil/shadow.hpp>
 #include <components/sceneutil/skeleton.hpp>
+#include <components/shader/shadermanager.hpp>
 
 #include <components/settings/settings.hpp>
 #include <components/settings/values.hpp>
@@ -30,6 +37,8 @@
 #include <components/esm3/loadench.hpp>
 
 #include <components/misc/constants.hpp>
+#include <components/misc/strings/algorithm.hpp>
+#include <components/misc/strings/lower.hpp>
 
 #include <components/vr/session.hpp>
 #include <components/vr/trackingmanager.hpp>
@@ -48,14 +57,16 @@
 #include "../mwbase/windowmanager.hpp"
 #include "../mwbase/world.hpp"
 
+#include "../mwphysics/vrhandphysics.hpp"
 #include "../mwrender/camera.hpp"
 #include "../mwrender/renderingmanager.hpp"
+#include "../mwrender/vismask.hpp"
 
 #include "../mwworld/class.hpp"
 #include "../mwworld/player.hpp"
 
-#include "vrpointer.hpp"
-#include "vrtracking.hpp"
+#include <algorithm>
+#include <cmath>
 
 namespace MWVR
 {
@@ -72,6 +83,259 @@ namespace MWVR
             return true;
 
         return false;
+    }
+
+    bool isFingerBone(std::string_view name, bool leftHand)
+    {
+        const std::string lower = Misc::StringUtils::lowerCase(name);
+        return lower.find(leftHand ? "l finger" : "r finger") != std::string::npos;
+    }
+
+    bool isFingerRootBone(std::string_view name, bool leftHand)
+    {
+        if (!isFingerBone(name, leftHand))
+            return false;
+        const std::string lower = Misc::StringUtils::lowerCase(name);
+        return Misc::StringUtils::ciEndsWith(lower, "finger0") || Misc::StringUtils::ciEndsWith(lower, "finger1")
+            || Misc::StringUtils::ciEndsWith(lower, "finger2") || Misc::StringUtils::ciEndsWith(lower, "finger3")
+            || Misc::StringUtils::ciEndsWith(lower, "finger4");
+    }
+
+    bool worldOrigin(const osg::Node* node, osg::Vec3f& out)
+    {
+        if (!node)
+            return false;
+        const auto paths = node->getParentalNodePaths();
+        if (paths.empty())
+            return false;
+        out = osg::computeLocalToWorld(paths.front()).getTrans();
+        return true;
+    }
+
+    osg::MatrixTransform* findFingerChild(osg::Group* bone, bool leftHand)
+    {
+        if (!bone)
+            return nullptr;
+        for (unsigned int i = 0; i < bone->getNumChildren(); ++i)
+        {
+            osg::Transform* transform = bone->getChild(i)->asTransform();
+            osg::MatrixTransform* child = transform ? transform->asMatrixTransform() : nullptr;
+            if (child && isFingerBone(child->getName(), leftHand))
+                return child;
+        }
+        return nullptr;
+    }
+
+    osg::Vec3f fingerBoneAxisWorld(osg::MatrixTransform* bone)
+    {
+        const auto paths = bone->getParentalNodePaths();
+        if (paths.empty())
+            return osg::Vec3f();
+
+        // Use this bone's stable parent-space offset as its local length axis.
+        // That sign is fixed (it does not change when the joint curls), so a mirrored
+        // right hand keeps the same curl direction as the skinned mesh.
+        osg::Vec3d localAxis(bone->getMatrix().getTrans().x(), bone->getMatrix().getTrans().y(),
+            bone->getMatrix().getTrans().z());
+        if (localAxis.normalize() < 1.0e-4)
+            localAxis.set(1.0, 0.0, 0.0);
+
+        const osg::Matrixd world = osg::computeLocalToWorld(paths.front());
+        osg::Vec3f axis = osg::Matrixd::transform3x3(localAxis, world);
+        if (axis.normalize() < 1.0e-4f)
+            return osg::Vec3f();
+        return axis;
+    }
+
+    void addHandCapsule(
+        std::vector<MWPhysics::VRHandBonePhysics>& out, const osg::Vec3f& from, const osg::Vec3f& to, float radius)
+    {
+        osg::Vec3f dir = to - from;
+        const float dist = dir.normalize();
+        if (dist < 0.2f)
+            return;
+
+        MWPhysics::VRHandBonePhysics part;
+        part.mPosition = (from + to) * 0.5f;
+        part.mDirection = dir;
+        part.mRadius = radius;
+        part.mHalfLength = std::max(0.15f, dist * 0.5f - radius);
+        out.push_back(part);
+    }
+
+    std::vector<MWPhysics::VRHandBonePhysics> collectHandBonePhysics(
+        osg::Transform* handNode, const MWRender::Animation::NodeMap& nodeMap, bool leftHand)
+    {
+        std::vector<MWPhysics::VRHandBonePhysics> parts;
+        if (!handNode)
+            return parts;
+
+        osg::Vec3f handOrigin;
+        if (!worldOrigin(handNode, handOrigin))
+            return parts;
+
+        osg::Vec3f knuckleSum;
+        int knuckleCount = 0;
+        for (const auto& [name, node] : nodeMap)
+        {
+            if (!node || !isFingerRootBone(name, leftHand))
+                continue;
+            osg::Vec3f origin;
+            if (!worldOrigin(node.get(), origin))
+                continue;
+            if ((origin - handOrigin).length2() > 40.f * 40.f)
+                continue;
+            knuckleSum += origin;
+            ++knuckleCount;
+        }
+
+        constexpr float palmRadius = 2.1f;
+        constexpr float fingerRadius = 1.05f;
+        if (knuckleCount > 0)
+            addHandCapsule(parts, handOrigin, knuckleSum / static_cast<float>(knuckleCount), palmRadius);
+        else
+        {
+            const auto paths = handNode->getParentalNodePaths();
+            if (!paths.empty())
+            {
+                const osg::Vec3f along = osg::computeLocalToWorld(paths.front()).getRotate() * osg::Vec3f(4.f, 0.f, 0.f);
+                addHandCapsule(parts, handOrigin, handOrigin + along, palmRadius);
+            }
+        }
+
+        for (const auto& [name, node] : nodeMap)
+        {
+            if (!node || node.get() == handNode || !isFingerBone(name, leftHand))
+                continue;
+
+            osg::Vec3f from;
+            if (!worldOrigin(node.get(), from))
+                continue;
+            if ((from - handOrigin).length2() > 40.f * 40.f)
+                continue;
+
+            osg::Vec3f to;
+            if (osg::MatrixTransform* child = findFingerChild(node.get(), leftHand))
+            {
+                if (!worldOrigin(child, to))
+                    continue;
+            }
+            else
+            {
+                osg::Vec3f parentOrigin = handOrigin;
+                if (node->getNumParents() > 0)
+                    worldOrigin(node->getParent(0), parentOrigin);
+                osg::Vec3f dir = fingerBoneAxisWorld(node.get());
+                if (dir.length2() < 1.0e-6f)
+                    continue;
+                float len = (from - parentOrigin).length();
+                if (len < 0.8f)
+                    len = 2.5f;
+                to = from + dir * len;
+            }
+            addHandCapsule(parts, from, to, fingerRadius);
+        }
+
+        return parts;
+    }
+
+    void appendWireCapsule(osg::Vec3Array& verts, osg::Vec4Array& colors, const MWPhysics::VRHandBonePhysics& part,
+        const osg::Vec4f& color)
+    {
+        osg::Vec3f dir = part.mDirection;
+        if (dir.normalize() < 1.0e-4f)
+            dir = osg::Vec3f(0.f, 0.f, 1.f);
+
+        osg::Quat rotation;
+        rotation.makeRotate(osg::Vec3f(0.f, 0.f, 1.f), dir);
+        const osg::Matrixf world = osg::Matrixf::rotate(rotation) * osg::Matrixf::translate(part.mPosition);
+
+        const float radius = std::max(0.2f, part.mRadius);
+        const float halfLength = std::max(0.15f, part.mHalfLength);
+        constexpr int segments = 12;
+
+        auto addLine = [&](const osg::Vec3f& a, const osg::Vec3f& b) {
+            verts.push_back(a * world);
+            verts.push_back(b * world);
+            colors.push_back(color);
+            colors.push_back(color);
+        };
+        auto ring = [&](float z, float r) {
+            for (int i = 0; i < segments; ++i)
+            {
+                const float a0 = osg::PI * 2.f * static_cast<float>(i) / segments;
+                const float a1 = osg::PI * 2.f * static_cast<float>(i + 1) / segments;
+                addLine(osg::Vec3f(r * std::cos(a0), r * std::sin(a0), z),
+                    osg::Vec3f(r * std::cos(a1), r * std::sin(a1), z));
+            }
+        };
+
+        ring(halfLength, radius);
+        ring(-halfLength, radius);
+        ring(halfLength + radius * 0.5f, radius * 0.866f);
+        ring(-halfLength - radius * 0.5f, radius * 0.866f);
+
+        const osg::Vec3f top(0.f, 0.f, halfLength + radius);
+        const osg::Vec3f bottom(0.f, 0.f, -(halfLength + radius));
+        for (int i = 0; i < 4; ++i)
+        {
+            const float a = osg::PI_2 * static_cast<float>(i);
+            const osg::Vec3f spoke(radius * std::cos(a), radius * std::sin(a), 0.f);
+            addLine(spoke + osg::Vec3f(0.f, 0.f, halfLength), spoke + osg::Vec3f(0.f, 0.f, -halfLength));
+            addLine(spoke + osg::Vec3f(0.f, 0.f, halfLength), top);
+            addLine(spoke + osg::Vec3f(0.f, 0.f, -halfLength), bottom);
+        }
+    }
+
+    osg::ref_ptr<osg::Geometry> createHandPhysicsDebugGeometry()
+    {
+        osg::ref_ptr<osg::Geometry> geometry = new osg::Geometry;
+        geometry->setName("VRHandPhysicsDebugGeometry");
+        geometry->setUseDisplayList(false);
+        geometry->setUseVertexBufferObjects(true);
+        geometry->setDataVariance(osg::Object::DYNAMIC);
+        geometry->setCullingActive(false);
+        geometry->setVertexArray(new osg::Vec3Array);
+        geometry->setColorArray(new osg::Vec4Array, osg::Array::BIND_PER_VERTEX);
+        geometry->addPrimitiveSet(new osg::DrawArrays(osg::PrimitiveSet::LINES, 0, 0));
+
+        osg::StateSet* stateset = geometry->getOrCreateStateSet();
+        stateset->setMode(GL_LIGHTING, osg::StateAttribute::OFF | osg::StateAttribute::OVERRIDE);
+        stateset->setMode(GL_BLEND, osg::StateAttribute::OFF);
+        osg::ref_ptr<osg::Fog> fog(new osg::Fog);
+        fog->setStart(10000000);
+        fog->setEnd(10000000);
+        stateset->setAttributeAndModes(fog, osg::StateAttribute::OFF | osg::StateAttribute::OVERRIDE);
+        osg::ref_ptr<osg::Material> material = new osg::Material;
+        material->setColorMode(osg::Material::AMBIENT_AND_DIFFUSE);
+        stateset->setAttributeAndModes(material, osg::StateAttribute::ON);
+        SceneUtil::ShadowManager::instance().disableShadowsForStateSet(*stateset);
+
+        MWBase::Environment::get().getResourceSystem()->getSceneManager()->recreateShaders(geometry, "debug");
+        return geometry;
+    }
+
+    void updateHandPhysicsDebugGeometry(osg::Geometry* geometry,
+        const std::vector<MWPhysics::VRHandBonePhysics>& left, const std::vector<MWPhysics::VRHandBonePhysics>& right)
+    {
+        osg::Vec3Array* verts = static_cast<osg::Vec3Array*>(geometry->getVertexArray());
+        osg::Vec4Array* colors = static_cast<osg::Vec4Array*>(geometry->getColorArray());
+        verts->clear();
+        colors->clear();
+
+        const osg::Vec4f leftColor(0.1f, 1.f, 1.f, 1.f);
+        const osg::Vec4f rightColor(1.f, 0.2f, 1.f, 1.f);
+        for (const auto& part : left)
+            appendWireCapsule(*verts, *colors, part, leftColor);
+        for (const auto& part : right)
+            appendWireCapsule(*verts, *colors, part, rightColor);
+
+        verts->dirty();
+        colors->dirty();
+        osg::DrawArrays* draw = static_cast<osg::DrawArrays*>(geometry->getPrimitiveSet(0));
+        draw->setCount(static_cast<GLsizei>(verts->size()));
+        geometry->dirtyBound();
+        geometry->dirtyDisplayList();
     }
 
     /// Implements control of a finger by overriding rotation
@@ -413,8 +677,10 @@ namespace MWVR
     VRAnimation::~VRAnimation()
     {
         auto world = MWBase::Environment::get().getWorld();
-        world->setVRHandPhysics(0, osg::Vec3f(), osg::Quat(0.f, 0.f, 0.f, 1.f), false);
-        world->setVRHandPhysics(1, osg::Vec3f(), osg::Quat(0.f, 0.f, 0.f, 1.f), false);
+        world->setVRHandPhysics(0, {}, false);
+        world->setVRHandPhysics(1, {}, false);
+        if (mHandPhysicsDebugRoot && mHandPhysicsDebugRoot->getNumParents() > 0)
+            mHandPhysicsDebugRoot->getParent(0)->removeChild(mHandPhysicsDebugRoot);
     }
 
     void VRAnimation::setViewMode(NpcAnimation::ViewMode viewMode)
@@ -716,33 +982,54 @@ namespace MWVR
         }
         VR::Session::instance().setMovementAngleOffset(offset);
 
+        const bool showPhysicsColliders = Settings::vr().mShowPhysicsColliders;
+        if (!showPhysicsColliders)
+        {
+            if (mHandPhysicsDebugRoot)
+                mHandPhysicsDebugRoot->setNodeMask(0);
+        }
+        else if (!mHandPhysicsDebugRoot && mSceneRoot)
+        {
+            mHandPhysicsDebugRoot = new osg::Group;
+            mHandPhysicsDebugRoot->setName("VRHandPhysicsDebug");
+            mHandPhysicsDebugRoot->setNodeMask(MWRender::Mask_Pointer);
+            mHandPhysicsDebugRoot->setCullingActive(false);
+            applyOverlayPass(*mHandPhysicsDebugRoot->getOrCreateStateSet(), OverlayPass::Pointer);
+            mHandPhysicsDebugGeom = createHandPhysicsDebugGeometry();
+            mHandPhysicsDebugRoot->addChild(mHandPhysicsDebugGeom);
+            mSceneRoot->addChild(mHandPhysicsDebugRoot);
+        }
+        else if (mHandPhysicsDebugRoot)
+            mHandPhysicsDebugRoot->setNodeMask(MWRender::Mask_Pointer);
+
+        std::vector<MWPhysics::VRHandBonePhysics> leftBones;
+        std::vector<MWPhysics::VRHandBonePhysics> rightBones;
         for (int i = 0; i < 2; ++i)
+        {
+            const XrPath path = i == 0 ? mLeftHandPath : mRightHandPath;
+            const auto it = mVrControllers.find(path);
+            bool enabled = it != mVrControllers.end() && it->second.enabled;
+            std::vector<MWPhysics::VRHandBonePhysics> bones;
+            if (enabled)
             {
-                const XrPath path = i == 0 ? mLeftHandPath : mRightHandPath;
-                const auto it = mVrControllers.find(path);
-                bool enabled = it != mVrControllers.end() && it->second.enabled;
-                osg::Vec3f position;
-                osg::Quat rotation;
-                if (enabled)
+                const auto bone = mNodeMap.find(it->second.handBone);
+                if (bone != mNodeMap.end() && bone->second)
                 {
-                    const auto bone = mNodeMap.find(it->second.handBone);
-                    if (bone != mNodeMap.end() && bone->second)
-                    {
-                        const auto paths = bone->second->getParentalNodePaths();
-                        if (!paths.empty())
-                        {
-                            const osg::Matrixd worldMat = osg::computeLocalToWorld(paths.front());
-                            position = worldMat.getTrans();
-                            rotation = worldMat.getRotate();
-                        }
-                        else
-                            enabled = false;
-                    }
-                    else
+                    bones = collectHandBonePhysics(bone->second, mNodeMap, i == 0);
+                    if (bones.empty())
                         enabled = false;
                 }
-                world->setVRHandPhysics(i, position, rotation, enabled);
+                else
+                    enabled = false;
             }
+            world->setVRHandPhysics(i, bones, enabled);
+            if (i == 0)
+                leftBones = std::move(bones);
+            else
+                rightBones = std::move(bones);
+        }
+        if (showPhysicsColliders && mHandPhysicsDebugGeom)
+            updateHandPhysicsDebugGeometry(mHandPhysicsDebugGeom, leftBones, rightBones);
     }
 
     void VRAnimation::modifyMovement(osg::Vec3& movement) 

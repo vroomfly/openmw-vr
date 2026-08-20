@@ -40,6 +40,7 @@ namespace Settings
         SettingValue<bool> mShow3DCrosshairs{ mIndex, "VR", "show 3D crosshairs" };
         SettingValue<bool> mUseXrLayerForHuds{ mIndex, "VR", "use xr layer for huds" };
         SettingValue<bool> mTooltipAtPointer{ mIndex, "VR", "tooltip at pointer" };
+        SettingValue<bool> mShowPhysicsColliders{ mIndex, "VR", "show physics colliders" };
     };
     struct VRDebugCategory : WithIndex
     {

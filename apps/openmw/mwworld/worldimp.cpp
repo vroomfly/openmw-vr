@@ -3917,9 +3917,10 @@ namespace MWWorld
         return ESM::Weapon::Type::None;
     }
 
-    void World::setVRHandPhysics(int handIndex, const osg::Vec3f& position, const osg::Quat& rotation, bool enabled)
+    void World::setVRHandPhysics(
+        int handIndex, const std::vector<MWPhysics::VRHandBonePhysics>& bones, bool enabled)
     {
-        mPhysics->setVRHandPhysics(handIndex, position, rotation, enabled);
+        mPhysics->setVRHandPhysics(handIndex, bones, enabled);
     }
 
 //## VR_PATCH END
