@@ -11,6 +11,8 @@
 #include "../mwbase/environment.hpp"
 #include "../mwbase/windowmanager.hpp"
 #include "../mwbase/world.hpp"
+#include "../mwphysics/joltlayers.hpp"
+#include "../mwphysics/physicssystem.hpp"
 #include "../mwworld/esmstore.hpp"
 
 #include "actiontake.hpp"
@@ -41,6 +43,8 @@ namespace MWWorld
     void Class::insertObject(
         const Ptr& ptr, const std::string& mesh, const osg::Quat& rotation, MWPhysics::PhysicsSystem& physics) const
     {
+        if (isItem(ptr) && !mesh.empty())
+            physics.addObject(ptr, VFS::Path::toNormalized(mesh), rotation, MWPhysics::Layers::DYNAMIC_WORLD);
     }
 
     void Class::insertObjectPhysics(

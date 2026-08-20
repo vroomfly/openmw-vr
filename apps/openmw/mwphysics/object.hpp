@@ -4,6 +4,8 @@
 #include "ptrholder.hpp"
 
 #include <osg/Node>
+#include <osg/Quat>
+#include <osg/Vec3f>
 
 #include <map>
 #include <mutex>
@@ -53,6 +55,11 @@ namespace MWPhysics
 
         bool isScaleIdentity() const { return mScale == osg::Vec3f(1.0f, 1.0f, 1.0f); }
 
+        bool isDynamic() const { return mDynamic; }
+        bool shouldAffectNavMesh() const;
+        void applySimulationTransform(const osg::Vec3f& position, const osg::Quat& rotation);
+        bool tryReadActiveTransform(osg::Vec3f& position, osg::Quat& rotation) const;
+
     private:
         osg::ref_ptr<Resource::PhysicsShapeInstance> mShapeInstance;
         JPH::Ref<JPH::Shape> mBasePhysicsShape;
@@ -64,6 +71,7 @@ namespace MWPhysics
         bool mUsesScaledShape = false;
         bool mScaleUpdatePending = false;
         bool mTransformUpdatePending = false;
+        bool mDynamic = false;
         mutable std::mutex mPositionMutex;
         PhysicsTaskScheduler* mTaskScheduler;
         char mCollidedWith;

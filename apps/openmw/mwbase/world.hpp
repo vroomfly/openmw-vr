@@ -644,6 +644,9 @@ namespace MWBase
         /// @param number of objects to place
 
         virtual float getActivationDistancePlusTelekinesis() = 0;
+
+        virtual void setVRHandPhysics(int handIndex, const osg::Vec3f& position, const osg::Quat& rotation, bool enabled)
+            = 0;
 //## VR_PATCH END
     };
 }

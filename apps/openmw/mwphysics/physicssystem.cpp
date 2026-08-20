@@ -10,6 +10,7 @@
 #include <vector>
 
 #include <osg/Group>
+#include <osg/Math>
 #include <osg/Stats>
 #include <osg/Timer>
 
@@ -26,6 +27,7 @@
 #include <Jolt/Physics/Collision/CollisionCollectorImpl.h>
 #include <Jolt/Physics/Collision/RayCast.h>
 #include <Jolt/Physics/Collision/CollideShape.h>
+#include <Jolt/Physics/Collision/Shape/SphereShape.h>
 #include <Jolt/Physics/Collision/Shape/TaperedCylinderShape.h>
 #include <Jolt/Physics/Collision/ShapeCast.h>
 #include <Jolt/Physics/Collision/ShapeFilter.h>
@@ -37,11 +39,14 @@
 #include <components/debug/debuglog.hpp>
 #include <components/esm3/loadgmst.hpp>
 #include <components/esm3/loadmgef.hpp>
+#include <components/misc/constants.hpp>
 #include <components/misc/convert.hpp>
+#include <components/physicshelpers/collisionobject.hpp>
 #include <components/misc/resourcehelpers.hpp>
 #include <components/misc/strings/conversion.hpp>
 #include <components/resource/physicsshapemanager.hpp>
 #include <components/resource/resourcesystem.hpp>
+#include <components/sceneutil/positionattitudetransform.hpp>
 #include <components/settings/values.hpp>
 
 #include "../mwbase/environment.hpp"
@@ -58,6 +63,7 @@
 #include "../mwrender/joltdebugdraw.hpp"
 
 #include "../mwworld/class.hpp"
+#include "../mwworld/refdata.hpp"
 
 #include "actor.hpp"
 #include "joltlayers.hpp"
@@ -326,7 +332,7 @@ namespace MWPhysics
         mPhysicsSystem.SetSimShapeFilter(&sSimShapeFilter);
         mPhysicsSystem.SetSimCollideBodyVsBody(simCollideBodyVsBody);
         mPhysicsSystem.SetContactListener(&mContactListener);
-        mPhysicsSystem.SetGravity(JPH::Vec3(0, 0, Constants::GravityConst * Constants::UnitsPerMeter));
+        mPhysicsSystem.SetGravity(JPH::Vec3(0, 0, -Constants::GravityConst * Constants::UnitsPerMeter));
 
         // Debug helper
         mJoltDebugDrawer = std::make_unique<MWRender::JoltDebugDrawer>(mParentNode, &mPhysicsSystem, mDebugDrawEnabled);
@@ -354,6 +360,7 @@ namespace MWPhysics
 
         mResourceSystem->removeResourceManager(mShapeManager.get());
         mWaterInstance.reset();
+        destroyVRHandBodies();
         mTaskScheduler->releaseSharedStates();
         mHeightFields.clear();
         mObjects.clear();
@@ -854,28 +861,36 @@ namespace MWPhysics
         if (ptr.mRef->mData.mPhysicsPostponed)
             return;
 
-        VFS::Path::Normalized animationMesh(mesh);
-        if (ptr.getClass().useAnim())
-            animationMesh = Misc::ResourceHelpers::correctActorModelPath(mesh, mResourceSystem->getVFS());
-        osg::ref_ptr<Resource::PhysicsShapeInstance> shapeInstance = mShapeManager->getInstance(animationMesh);
-        if (!shapeInstance || !shapeInstance->mCollisionShape)
+        const bool dynamic = collisionType == Layers::DYNAMIC_WORLD;
+        osg::ref_ptr<Resource::PhysicsShapeInstance> shapeInstance;
+        if (!mesh.empty())
+        {
+            VFS::Path::Normalized animationMesh(mesh);
+            if (ptr.getClass().useAnim())
+                animationMesh = Misc::ResourceHelpers::correctActorModelPath(mesh, mResourceSystem->getVFS());
+            shapeInstance = mShapeManager->getInstance(animationMesh);
+        }
+        if (!dynamic && (!shapeInstance || !shapeInstance->mCollisionShape))
         {
             return;
         }
 
         assert(!getObject(ptr));
 
-        // Override collision type based on shape content.
-        switch (shapeInstance->mVisualCollisionType)
+        // Override collision type based on shape content. Dynamic inventory items keep their layer.
+        if (!dynamic && shapeInstance)
         {
-            case Resource::VisualCollisionType::None:
-                break;
-            case Resource::VisualCollisionType::Default:
-                collisionType = Layers::VISUAL_ONLY;
-                break;
-            case Resource::VisualCollisionType::Camera:
-                collisionType = Layers::CAMERA_ONLY;
-                break;
+            switch (shapeInstance->mVisualCollisionType)
+            {
+                case Resource::VisualCollisionType::None:
+                    break;
+                case Resource::VisualCollisionType::Default:
+                    collisionType = Layers::VISUAL_ONLY;
+                    break;
+                case Resource::VisualCollisionType::Camera:
+                    collisionType = Layers::CAMERA_ONLY;
+                    break;
+            }
         }
 
         auto obj = std::make_shared<Object>(ptr, shapeInstance, rotation, collisionType, mTaskScheduler.get());
@@ -1187,6 +1202,7 @@ namespace MWPhysics
 
         // Synchronize/commit all transform updates for actors and objects
         updatePtrHolders();
+        updateVRHandBodies(dt);
 
         // Run dynamic body sim, broadphase updates etc
         while (mTimeAccumJolt >= mPhysicsDt)
@@ -1194,6 +1210,8 @@ namespace MWPhysics
             mTimeAccumJolt -= mPhysicsDt;
             mPhysicsSystem.Update(mPhysicsDt, cCollisionSteps, mMemoryAllocator.get(), mPhysicsJobSystem.get());
         }
+
+        syncDynamicObjects();
 
 #ifdef JPH_PROFILE_ENABLED
         JPH_PROFILE_NEXTFRAME();
@@ -1204,6 +1222,161 @@ namespace MWPhysics
     {
         for (auto& [_, object] : mObjects)
             object->commitPositionChange();
+    }
+
+    namespace
+    {
+        osg::Vec3f physicsQuatToEsmRot(const osg::Quat& rot)
+        {
+            const float test = 2.f * (rot.w() * rot.y() + rot.x() * rot.z());
+            float x;
+            float y;
+            float z;
+            if (std::abs(test) >= 1.f)
+            {
+                x = std::atan2(rot.x(), rot.w());
+                y = (test > 0.f) ? (osg::PI_2f) : (-osg::PI_2f);
+                z = 0.f;
+            }
+            else
+            {
+                x = std::atan2(
+                    2.f * (rot.w() * rot.x() - rot.y() * rot.z()), 1.f - 2.f * (rot.x() * rot.x() + rot.y() * rot.y()));
+                y = std::asin(std::clamp(test, -1.f, 1.f));
+                z = std::atan2(
+                    2.f * (rot.w() * rot.z() - rot.x() * rot.y()), 1.f - 2.f * (rot.y() * rot.y() + rot.z() * rot.z()));
+            }
+            return osg::Vec3f(-x, -y, -z);
+        }
+    }
+
+    void PhysicsSystem::syncDynamicObjects()
+    {
+        auto world = MWBase::Environment::get().getWorld();
+
+        struct Sync
+        {
+            std::shared_ptr<Object> mObject;
+            osg::Vec3f mPosition;
+            osg::Quat mRotation;
+        };
+        std::vector<Sync> syncs;
+        for (const auto& [_, object] : mObjects)
+        {
+            if (!object->isDynamic())
+                continue;
+
+            Sync sync;
+            if (!object->tryReadActiveTransform(sync.mPosition, sync.mRotation))
+                continue;
+            sync.mObject = object;
+            syncs.push_back(std::move(sync));
+        }
+
+        for (const Sync& sync : syncs)
+        {
+            MWWorld::Ptr ptr = world->moveObject(sync.mObject->getPtr(), sync.mPosition, false, false);
+            ESM::Position esmPos = ptr.getRefData().getPosition();
+            const osg::Vec3f euler = physicsQuatToEsmRot(sync.mRotation);
+            esmPos.rot[0] = euler.x();
+            esmPos.rot[1] = euler.y();
+            esmPos.rot[2] = euler.z();
+            ptr.getRefData().setPosition(esmPos);
+            if (auto* node = ptr.getRefData().getBaseNode())
+                node->setAttitude(sync.mRotation);
+            sync.mObject->applySimulationTransform(sync.mPosition, sync.mRotation);
+        }
+    }
+
+    void PhysicsSystem::setVRHandPhysics(int handIndex, const osg::Vec3f& position, const osg::Quat& rotation, bool enabled)
+    {
+        if (handIndex < 0 || handIndex > 1)
+            return;
+        VRHandCollider& hand = mVRHands[static_cast<std::size_t>(handIndex)];
+        hand.mPosition = position;
+        hand.mRotation = rotation;
+        hand.mEnabled = enabled;
+    }
+
+    void PhysicsSystem::ensureVRHandBodies()
+    {
+        constexpr float handRadius = 14.f;
+        JPH::BodyInterface& bodyInterface = mTaskScheduler->getBodyInterface();
+        for (VRHandCollider& hand : mVRHands)
+        {
+            if (hand.mBody)
+                continue;
+
+            JPH::BodyCreationSettings settings = PhysicsSystemHelpers::makePhysicsBodySettings(
+                new JPH::SphereShape(handRadius), osg::Vec3f(0.f, 0.f, -1.0e6f), osg::Quat(0.f, 0.f, 0.f, 1.f),
+                Layers::HAND, JPH::EMotionType::Kinematic);
+            settings.mAllowSleeping = false;
+            settings.mFriction = 0.8f;
+            settings.mRestitution = 0.05f;
+            settings.mOverrideMassProperties = JPH::EOverrideMassProperties::CalculateInertia;
+            settings.mMassPropertiesOverride.mMass = 200.f;
+
+            hand.mBody = mTaskScheduler->createPhysicsBody(settings);
+            hand.mBody->SetUserData(0);
+            mTaskScheduler->addCollisionObject(hand.mBody, false);
+            bodyInterface.DeactivateBody(hand.mBody->GetID());
+        }
+    }
+
+    void PhysicsSystem::updateVRHandBodies(float dt)
+    {
+        if (!mTaskScheduler)
+            return;
+
+        ensureVRHandBodies();
+        JPH::BodyInterface& bodyInterface = mTaskScheduler->getBodyInterface();
+        const float kinematicDt = std::max(dt, 1.0e-4f);
+
+        for (VRHandCollider& hand : mVRHands)
+        {
+            if (!hand.mBody)
+                continue;
+
+            if (!hand.mEnabled)
+            {
+                if (hand.mInitialized)
+                {
+                    bodyInterface.SetPositionAndRotation(hand.mBody->GetID(),
+                        JPH::RVec3(0.0, 0.0, -1.0e6), JPH::Quat::sIdentity(), JPH::EActivation::DontActivate);
+                    bodyInterface.DeactivateBody(hand.mBody->GetID());
+                    hand.mInitialized = false;
+                }
+                continue;
+            }
+
+            const JPH::RVec3 pos = Misc::Convert::toJolt<JPH::RVec3>(hand.mPosition);
+            const JPH::Quat rot = Misc::Convert::toJolt(hand.mRotation);
+            if (!hand.mInitialized)
+            {
+                bodyInterface.SetPositionAndRotation(hand.mBody->GetID(), pos, rot, JPH::EActivation::Activate);
+                hand.mInitialized = true;
+            }
+            else
+            {
+                bodyInterface.MoveKinematic(hand.mBody->GetID(), pos, rot, kinematicDt);
+            }
+        }
+    }
+
+    void PhysicsSystem::destroyVRHandBodies()
+    {
+        if (!mTaskScheduler)
+            return;
+        for (VRHandCollider& hand : mVRHands)
+        {
+            if (!hand.mBody)
+                continue;
+            mTaskScheduler->removeCollisionObject(hand.mBody);
+            mTaskScheduler->destroyCollisionObject(hand.mBody);
+            hand.mBody = nullptr;
+            hand.mInitialized = false;
+            hand.mEnabled = false;
+        }
     }
 
     void PhysicsSystem::moveActors()

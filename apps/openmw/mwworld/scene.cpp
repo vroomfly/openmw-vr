@@ -146,7 +146,7 @@ namespace
         {
             // Find the lowest point of this collision object in world space from its AABB if interior
             // this point is used to determine the infinite fall cutoff from lowest point in the cell
-            if (isInterior)
+            if (isInterior && object->getShapeInstance() && object->getShapeInstance()->mCollisionShape)
             {
                 const auto transform = object->getTransform();
                 JPH::AABox aabbBounds = object->getShapeInstance()->mCollisionShape->GetLocalBounds();
@@ -192,7 +192,7 @@ namespace
                         object->getShapeInstance(), objectTransform, connectionStart, connectionEnd),
                     transform, navigatorUpdateGuard);
             }
-            else if (object->getShapeInstance()->mVisualCollisionType == Resource::VisualCollisionType::None)
+            else if (object->shouldAffectNavMesh())
             {
                 navigator.addObject(DetourNavigator::ObjectId(object),
                     DetourNavigator::ObjectShapes(object->getShapeInstance(), objectTransform), object->getTransform(),
@@ -370,7 +370,7 @@ namespace MWWorld
         {
             if (const auto object = mPhysics->getObject(ptr))
             {
-                if (object->getShapeInstance()->mVisualCollisionType == Resource::VisualCollisionType::None)
+                if (object->shouldAffectNavMesh())
                     mNavigator.removeObject(DetourNavigator::ObjectId(object), navigatorUpdateGuard);
                 mPhysics->remove(ptr);
                 ptr.mRef->mData.mPhysicsPostponed = false;
@@ -1073,7 +1073,7 @@ namespace MWWorld
         MWBase::Environment::get().getLuaManager()->objectRemovedFromScene(ptr);
         if (const auto object = mPhysics->getObject(ptr))
         {
-            if (object->getShapeInstance()->mVisualCollisionType == Resource::VisualCollisionType::None)
+            if (object->shouldAffectNavMesh())
                 mNavigator.removeObject(DetourNavigator::ObjectId(object), nullptr);
         }
         else if (mPhysics->getActor(ptr))

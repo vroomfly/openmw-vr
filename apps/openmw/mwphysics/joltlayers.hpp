@@ -43,13 +43,16 @@ namespace MWPhysics
 
         // Sensors only collide with DYNAMIC_WORLD objects
         static constexpr JPH::ObjectLayer SENSOR = 1 << 10;
+
+        // VR tracked hands; kinematic colliders that only shove DYNAMIC_WORLD items
+        static constexpr JPH::ObjectLayer HAND = 1 << 11;
     }
 
     enum CollisionMask
     {
         CollisionMask_Default = Layers::WORLD | Layers::HEIGHTMAP | Layers::ACTOR | Layers::DOOR,
-        CollisionMask_AnyPhysical
-        = Layers::WORLD | Layers::HEIGHTMAP | Layers::ACTOR | Layers::DOOR | Layers::PROJECTILE | Layers::WATER,
+        CollisionMask_AnyPhysical = Layers::WORLD | Layers::HEIGHTMAP | Layers::ACTOR | Layers::DOOR
+            | Layers::PROJECTILE | Layers::WATER | Layers::DYNAMIC_WORLD | Layers::HAND,
     };
 
     // Broadphase layers
@@ -81,6 +84,8 @@ namespace MWPhysics
                     return BroadPhaseLayers::DEBRIS;
                 case Layers::ACTOR:
                 case Layers::PROJECTILE:
+                case Layers::DYNAMIC_WORLD:
+                case Layers::HAND:
                     return BroadPhaseLayers::MOVING;
             }
             return BroadPhaseLayers::WORLD;
@@ -119,6 +124,10 @@ namespace MWPhysics
                 case Layers::PROJECTILE:
                     return broadPhaseLayer == BroadPhaseLayers::WORLD || broadPhaseLayer == BroadPhaseLayers::MOVING
                         || broadPhaseLayer == BroadPhaseLayers::SENSOR;
+                case Layers::DYNAMIC_WORLD:
+                    return broadPhaseLayer == BroadPhaseLayers::WORLD || broadPhaseLayer == BroadPhaseLayers::MOVING;
+                case Layers::HAND:
+                    return broadPhaseLayer == BroadPhaseLayers::MOVING;
                 case Layers::DOOR:
                     return broadPhaseLayer == BroadPhaseLayers::DEBRIS || broadPhaseLayer == BroadPhaseLayers::MOVING;
                 case Layers::DEBRIS:
@@ -150,13 +159,23 @@ namespace MWPhysics
                     return inObject2 == Layers::DYNAMIC_WORLD || inObject2 == Layers::ACTOR
                         || inObject2 == Layers::PROJECTILE || inObject2 == Layers::DEBRIS;
 
-                // Any dynamic/moving layers should collide with all static geometry, sensors and other dynamics
                 case Layers::DYNAMIC_WORLD:
+                    return inObject2 == Layers::WORLD || inObject2 == Layers::HEIGHTMAP || inObject2 == Layers::DOOR
+                        || inObject2 == Layers::WATER || inObject2 == Layers::PROJECTILE
+                        || inObject2 == Layers::DYNAMIC_WORLD || inObject2 == Layers::HAND;
+
                 case Layers::PROJECTILE:
-                case Layers::ACTOR:
                     return inObject2 == Layers::WORLD || inObject2 == Layers::HEIGHTMAP || inObject2 == Layers::DOOR
                         || inObject2 == Layers::WATER || inObject2 == Layers::ACTOR || inObject2 == Layers::PROJECTILE
                         || inObject2 == Layers::DYNAMIC_WORLD || inObject2 == Layers::SENSOR;
+
+                case Layers::ACTOR:
+                    return inObject2 == Layers::WORLD || inObject2 == Layers::HEIGHTMAP || inObject2 == Layers::DOOR
+                        || inObject2 == Layers::WATER || inObject2 == Layers::ACTOR || inObject2 == Layers::PROJECTILE
+                        || inObject2 == Layers::SENSOR;
+
+                case Layers::HAND:
+                    return inObject2 == Layers::DYNAMIC_WORLD;
 
                 // Sensors should collide with other sensors, actors and projectiles (not dynamic objects)
                 case Layers::SENSOR:

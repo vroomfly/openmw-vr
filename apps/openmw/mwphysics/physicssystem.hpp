@@ -33,6 +33,7 @@ namespace JPH
     class PhysicsSystem;
     class BodyInterface;
     class BodyLockInterfaceLocking;
+    class Body;
 }
 
 namespace osg
@@ -272,6 +273,10 @@ namespace MWPhysics
 
         bool toggleDebugRendering();
 
+        // ## VR_PATCH BEGIN
+        void setVRHandPhysics(int handIndex, const osg::Vec3f& position, const osg::Quat& rotation, bool enabled);
+        // ## VR_PATCH END
+
         void reportCollision(const osg::Vec3f& position, const osg::Vec3f& normal);
 
         /// Mark the given object as a 'non-solid' object. A non-solid object means that
@@ -300,6 +305,10 @@ namespace MWPhysics
     private:
         void updateWater();
         void updatePtrHolders();
+        void syncDynamicObjects();
+        void ensureVRHandBodies();
+        void updateVRHandBodies(float dt);
+        void destroyVRHandBodies();
 
         void prepareSimulation(bool willSimulate, std::vector<Simulation>& simulations);
 
@@ -324,6 +333,16 @@ namespace MWPhysics
 
         using ProjectileMap = std::map<int, std::shared_ptr<Projectile>>;
         ProjectileMap mProjectiles;
+
+        struct VRHandCollider
+        {
+            JPH::Body* mBody = nullptr;
+            osg::Vec3f mPosition;
+            osg::Quat mRotation{ 0.f, 0.f, 0.f, 1.f };
+            bool mEnabled = false;
+            bool mInitialized = false;
+        };
+        std::array<VRHandCollider, 2> mVRHands;
 
         using HeightFieldMap = std::map<std::pair<int, int>, std::unique_ptr<HeightField>>;
         HeightFieldMap mHeightFields;

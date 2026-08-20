@@ -1440,6 +1440,8 @@ namespace MWWorld
     void World::updateNavigatorObject(
         const MWPhysics::Object& object, const DetourNavigator::UpdateGuard* navigatorUpdateGuard)
     {
+        if (object.isDynamic() || !object.getShapeInstance())
+            return;
         if (object.getShapeInstance()->mVisualCollisionType != Resource::VisualCollisionType::None)
             return;
         const MWWorld::Ptr ptr = object.getPtr();
@@ -3913,6 +3915,11 @@ namespace MWWorld
             return ESM::Weapon::Type::HandToHand;
         }
         return ESM::Weapon::Type::None;
+    }
+
+    void World::setVRHandPhysics(int handIndex, const osg::Vec3f& position, const osg::Quat& rotation, bool enabled)
+    {
+        mPhysics->setVRHandPhysics(handIndex, position, rotation, enabled);
     }
 
 //## VR_PATCH END

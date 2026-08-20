@@ -410,7 +410,12 @@ namespace MWVR
         }
     }
 
-    VRAnimation::~VRAnimation() {}
+    VRAnimation::~VRAnimation()
+    {
+        auto world = MWBase::Environment::get().getWorld();
+        world->setVRHandPhysics(0, osg::Vec3f(), osg::Quat(0.f, 0.f, 0.f, 1.f), false);
+        world->setVRHandPhysics(1, osg::Vec3f(), osg::Quat(0.f, 0.f, 0.f, 1.f), false);
+    }
 
     void VRAnimation::setViewMode(NpcAnimation::ViewMode viewMode)
     {
@@ -710,6 +715,34 @@ namespace MWVR
             }
         }
         VR::Session::instance().setMovementAngleOffset(offset);
+
+        for (int i = 0; i < 2; ++i)
+            {
+                const XrPath path = i == 0 ? mLeftHandPath : mRightHandPath;
+                const auto it = mVrControllers.find(path);
+                bool enabled = it != mVrControllers.end() && it->second.enabled;
+                osg::Vec3f position;
+                osg::Quat rotation;
+                if (enabled)
+                {
+                    const auto bone = mNodeMap.find(it->second.handBone);
+                    if (bone != mNodeMap.end() && bone->second)
+                    {
+                        const auto paths = bone->second->getParentalNodePaths();
+                        if (!paths.empty())
+                        {
+                            const osg::Matrixd worldMat = osg::computeLocalToWorld(paths.front());
+                            position = worldMat.getTrans();
+                            rotation = worldMat.getRotate();
+                        }
+                        else
+                            enabled = false;
+                    }
+                    else
+                        enabled = false;
+                }
+                world->setVRHandPhysics(i, position, rotation, enabled);
+            }
     }
 
     void VRAnimation::modifyMovement(osg::Vec3& movement) 

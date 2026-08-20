@@ -1,5 +1,9 @@
 #include "object.hpp"
+#include "joltlayers.hpp"
 #include "mtphysics.hpp"
+
+#include <algorithm>
+#include <exception>
 
 #include <components/debug/debuglog.hpp>
 #include <components/misc/convert.hpp>
@@ -9,7 +13,12 @@
 #include <components/resource/physicsshape.hpp>
 #include <components/sceneutil/positionattitudetransform.hpp>
 
+#include "../mwworld/class.hpp"
+
+#include <Jolt/Physics/Body/BodyCreationSettings.h>
+#include <Jolt/Physics/Collision/Shape/BoxShape.h>
 #include <Jolt/Physics/Collision/Shape/MutableCompoundShape.h>
+#include <Jolt/Physics/Collision/Shape/RotatedTranslatedShape.h>
 #include <Jolt/Physics/Collision/Shape/ScaledShape.h>
 
 namespace MWPhysics
@@ -18,6 +27,43 @@ namespace MWPhysics
     {
         std::mutex sCollidedObjectsMutex;
         std::vector<const MWWorld::LiveCellRefBase*> sCollidedObjects;
+
+        constexpr float sMinDynamicHalfExtent = 2.f;
+
+        JPH::Ref<JPH::Shape> makeDynamicItemShape(const Resource::PhysicsShapeInstance* shapeInstance)
+        {
+            osg::Vec3f halfExtents(sMinDynamicHalfExtent, sMinDynamicHalfExtent, sMinDynamicHalfExtent);
+            osg::Vec3f center(0.f, 0.f, 0.f);
+
+            if (shapeInstance)
+            {
+                if (shapeInstance->mCollisionBox.mExtents.length2() > 0.f)
+                {
+                    halfExtents = shapeInstance->mCollisionBox.mExtents;
+                    center = shapeInstance->mCollisionBox.mCenter;
+                }
+                else if (shapeInstance->mCollisionShape)
+                {
+                    const JPH::AABox bounds = shapeInstance->mCollisionShape->GetLocalBounds();
+                    const osg::Vec3f min(
+                        bounds.mMin.GetX(), bounds.mMin.GetY(), bounds.mMin.GetZ());
+                    const osg::Vec3f max(
+                        bounds.mMax.GetX(), bounds.mMax.GetY(), bounds.mMax.GetZ());
+                    halfExtents = (max - min) * 0.5f;
+                    center = (max + min) * 0.5f;
+                }
+            }
+
+            halfExtents.x() = std::max(halfExtents.x(), sMinDynamicHalfExtent);
+            halfExtents.y() = std::max(halfExtents.y(), sMinDynamicHalfExtent);
+            halfExtents.z() = std::max(halfExtents.z(), sMinDynamicHalfExtent);
+
+            JPH::Ref<JPH::Shape> box = new JPH::BoxShape(Misc::Convert::toJolt<JPH::Vec3>(halfExtents));
+            if (center.length2() > 0.01f)
+                return new JPH::RotatedTranslatedShape(
+                    Misc::Convert::toJolt<JPH::Vec3>(center), JPH::Quat::sIdentity(), box.GetPtr());
+            return box;
+        }
     }
 
     Object::Object(const MWWorld::Ptr& ptr, osg::ref_ptr<Resource::PhysicsShapeInstance> shapeInstance,
@@ -28,20 +74,46 @@ namespace MWPhysics
         , mScale(ptr.getCellRef().getScale(), ptr.getCellRef().getScale(), ptr.getCellRef().getScale())
         , mPosition(ptr.getRefData().getPosition().asVec3())
         , mRotation(rotation)
+        , mDynamic(collisionType == Layers::DYNAMIC_WORLD)
         , mTaskScheduler(scheduler)
         , mCollidedWith(ScriptedCollisionType_None)
     {
-        // Create a new shape instance from the settings
-        // mBasePhysicsShape = mShapeInstance->mCollisionShape.get()->Create().Get();
-        mBasePhysicsShape = mShapeInstance->mCollisionShape.GetPtr();
+        if (mDynamic)
+            mBasePhysicsShape = makeDynamicItemShape(mShapeInstance.get());
+        else
+            mBasePhysicsShape = mShapeInstance->mCollisionShape.GetPtr();
+
         mUsesScaledShape = !isScaleIdentity();
 
         JPH::Shape* finalShape = mUsesScaledShape
             ? new JPH::ScaledShape(mBasePhysicsShape.GetPtr(), Misc::Convert::toJolt<JPH::Vec3>(mScale))
             : mBasePhysicsShape.GetPtr();
 
+        const JPH::EMotionType motionType = mDynamic ? JPH::EMotionType::Dynamic : JPH::EMotionType::Static;
         JPH::BodyCreationSettings bodyCreationSettings = PhysicsSystemHelpers::makePhysicsBodySettings(
-            finalShape, mPosition, rotation, static_cast<JPH::ObjectLayer>(collisionType));
+            finalShape, mPosition, rotation, static_cast<JPH::ObjectLayer>(collisionType), motionType);
+
+        if (mDynamic)
+        {
+            float mass = 1.f;
+            try
+            {
+                mass = std::max(ptr.getClass().getWeight(ptr), 0.1f);
+            }
+            catch (const std::exception&)
+            {
+            }
+
+            bodyCreationSettings.mAllowSleeping = true;
+            bodyCreationSettings.mFriction = 0.6f;
+            bodyCreationSettings.mRestitution = 0.15f;
+            bodyCreationSettings.mLinearDamping = 0.05f;
+            bodyCreationSettings.mAngularDamping = 0.15f;
+            bodyCreationSettings.mOverrideMassProperties = JPH::EOverrideMassProperties::CalculateInertia;
+            bodyCreationSettings.mMassPropertiesOverride.mMass = mass;
+            bodyCreationSettings.mGravityFactor = 1.0f;
+        }
+
         mPhysicsBody = mTaskScheduler->createPhysicsBody(bodyCreationSettings);
         mPhysicsBody->SetUserData(reinterpret_cast<uintptr_t>(this));
         mTaskScheduler->addCollisionObject(mPhysicsBody, false);
@@ -112,12 +184,20 @@ namespace MWPhysics
 
         if (mTransformUpdatePending)
         {
-            // SetPositionAndRotation is thread safe
             JPH::BodyInterface& bodyInterface = mTaskScheduler->getBodyInterface();
-            bodyInterface.SetPositionAndRotation(getPhysicsBody(), Misc::Convert::toJolt<JPH::RVec3>(mPosition),
-                Misc::Convert::toJolt(mRotation), JPH::EActivation::Activate);
-
-            mTransformUpdatePending = false;
+            if (mDynamic && bodyInterface.IsActive(getPhysicsBody()))
+            {
+                // Simulating items keep the Jolt pose until they sleep again.
+                mTransformUpdatePending = false;
+            }
+            else
+            {
+                const JPH::EActivation activation
+                    = mDynamic ? JPH::EActivation::DontActivate : JPH::EActivation::Activate;
+                bodyInterface.SetPositionAndRotation(getPhysicsBody(), Misc::Convert::toJolt<JPH::RVec3>(mPosition),
+                    Misc::Convert::toJolt(mRotation), activation);
+                mTransformUpdatePending = false;
+            }
         }
     }
 
@@ -142,12 +222,44 @@ namespace MWPhysics
 
     bool Object::isAnimated() const
     {
-        return mShapeInstance->isAnimated();
+        return mShapeInstance && mShapeInstance->isAnimated();
+    }
+
+    bool Object::shouldAffectNavMesh() const
+    {
+        return !mDynamic && mShapeInstance && mShapeInstance->mCollisionShape
+            && mShapeInstance->mVisualCollisionType == Resource::VisualCollisionType::None;
+    }
+
+    void Object::applySimulationTransform(const osg::Vec3f& position, const osg::Quat& rotation)
+    {
+        std::unique_lock<std::mutex> lock(mPositionMutex);
+        mPosition = position;
+        mRotation = rotation;
+    }
+
+    bool Object::tryReadActiveTransform(osg::Vec3f& position, osg::Quat& rotation) const
+    {
+        JPH::BodyLockRead lock(mTaskScheduler->getBodyLockInterface(), getPhysicsBody());
+        if (!lock.Succeeded())
+            return false;
+
+        const JPH::Body& body = lock.GetBody();
+        if (!body.IsActive())
+            return false;
+
+        position = Misc::Convert::toOsg(body.GetPosition());
+        const JPH::Quat quat = body.GetRotation();
+        rotation = osg::Quat(quat.GetX(), quat.GetY(), quat.GetZ(), quat.GetW());
+        return true;
     }
 
     bool Object::animateCollisionShapes()
     {
-        if (mShapeInstance->mAnimatedShapes.empty())
+        if (mDynamic)
+            return false;
+
+        if (!mShapeInstance || mShapeInstance->mAnimatedShapes.empty())
             return false;
 
         if (!mPtr.getRefData().getBaseNode())

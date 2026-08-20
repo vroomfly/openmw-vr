@@ -707,6 +707,8 @@ namespace MWWorld
         void enableVRPointer(bool left, bool right) override;
 
         std::optional<std::pair<MWWorld::Ptr, osg::Vec3f>> getVRMeleeHitContact(MWWorld::Ptr ptr) override;
+
+        void setVRHandPhysics(int handIndex, const osg::Vec3f& position, const osg::Quat& rotation, bool enabled) override;
 //## VR_PATCH END
     };
 }
