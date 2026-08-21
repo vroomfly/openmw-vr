@@ -783,6 +783,45 @@
                 </Widget>
             </Widget>
             <Widget type="TabItem">
+                <Property key="Caption" value="  Physics  "/>
+                <Property key="ButtonAutoWidth" value="true"/>
+                <Widget type="HBox" skin="" position="14 24 500 24">
+                    <Widget type="AutoSizedButton" skin="MW_Button" position="0 0 24 24" align="Left Top">
+                        <UserString key="SettingCategory" value="Physics"/>
+                        <UserString key="SettingName" value="item physics"/>
+                        <UserString key="SettingType" value="CheckButton"/>
+                    </Widget>
+                    <Widget type="AutoSizedTextBox" skin="SandText" position="28 4 400 16" align="Left Top">
+                        <Property key="Caption" value="Enable item physics"/>
+                    </Widget>
+                </Widget>
+                <Widget type="HBox" skin="" position="14 54 500 24">
+                    <Widget type="AutoSizedButton" skin="MW_Button" position="0 0 24 24" align="Left Top">
+                        <UserString key="SettingCategory" value="Physics"/>
+                        <UserString key="SettingName" value="complex furniture colliders"/>
+                        <UserString key="SettingType" value="CheckButton"/>
+                    </Widget>
+                    <Widget type="AutoSizedTextBox" skin="SandText" position="28 4 400 16" align="Left Top">
+                        <Property key="Caption" value="Complex furniture colliders"/>
+                    </Widget>
+                </Widget>
+                <Widget type="HBox" skin="" position="14 84 500 24">
+                    <Widget type="AutoSizedButton" skin="MW_Button" position="0 0 24 24" align="Left Top">
+                        <UserString key="SettingCategory" value="Physics"/>
+                        <UserString key="SettingName" value="complex item colliders"/>
+                        <UserString key="SettingType" value="CheckButton"/>
+                    </Widget>
+                    <Widget type="AutoSizedTextBox" skin="SandText" position="28 4 400 16" align="Left Top">
+                        <Property key="Caption" value="Complex inventory colliders"/>
+                    </Widget>
+                </Widget>
+                <Widget type="TextBox" skin="SandText" position="14 124 500 48" align="Left Top">
+                    <Property key="Caption" value="Reload the cell after changing collider options. Complex inventory colliders use mesh hulls; off uses boxes."/>
+                    <Property key="TextAlign" value="Left Top"/>
+                    <Property key="WordWrap" value="true"/>
+                </Widget>
+            </Widget>
+            <Widget type="TabItem">
                 <Property key="Caption" value=" #{OMWEngine:Scripts} "/>
 
                 <Widget name="ScriptDisabled" type="EditBox" skin="SandText" position_real="0 0 1 1" align="HStretch Top">

@@ -12,6 +12,7 @@
 #include <components/physicshelpers/collisionobject.hpp>
 #include <components/resource/physicsshape.hpp>
 #include <components/sceneutil/positionattitudetransform.hpp>
+#include <components/settings/values.hpp>
 
 #include <osg/Matrixd>
 #include <osg/Quat>
@@ -154,7 +155,7 @@ namespace MWPhysics
 
         JPH::Ref<JPH::Shape> makeDynamicItemShape(const Resource::PhysicsShapeInstance* shapeInstance)
         {
-            if (shapeInstance)
+            if (shapeInstance && Settings::physics().mComplexItemColliders)
             {
                 if (auto hull = tryMakeConvexHull(shapeInstance->mItemCollisionShape.GetPtr()))
                     return hull;
@@ -209,8 +210,8 @@ namespace MWPhysics
             ? new JPH::ScaledShape(mBasePhysicsShape.GetPtr(), Misc::Convert::toJolt<JPH::Vec3>(mScale))
             : mBasePhysicsShape.GetPtr();
 
-        const bool hasItemMesh = !mDynamic && mShapeInstance && mShapeInstance->mItemCollisionShape
-            && collisionType == Layers::WORLD;
+        const bool hasItemMesh = Settings::physics().mComplexFurnitureColliders && !mDynamic && mShapeInstance
+            && mShapeInstance->mItemCollisionShape && collisionType == Layers::WORLD;
         const JPH::ObjectLayer mainLayer
             = hasItemMesh ? Layers::ACTOR_WORLD : static_cast<JPH::ObjectLayer>(collisionType);
 

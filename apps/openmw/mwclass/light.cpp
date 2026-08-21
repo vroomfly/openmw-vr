@@ -61,7 +61,7 @@ namespace MWClass
     void Light::insertObjectPhysics(const MWWorld::Ptr& ptr, const std::string& model, const osg::Quat& rotation,
         MWPhysics::PhysicsSystem& physics) const
     {
-        if (ptr.getClass().isItem(ptr))
+        if (ptr.getClass().isItem(ptr) && Settings::physics().mItemPhysics)
             physics.addObject(ptr, VFS::Path::toNormalized(model), rotation, MWPhysics::Layers::DYNAMIC_WORLD);
         else
             physics.addObject(ptr, VFS::Path::toNormalized(model), rotation, MWPhysics::Layers::WORLD);

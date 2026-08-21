@@ -7,6 +7,7 @@
 #include <components/esm3/loadmgef.hpp>
 #include <components/esm3/loadsoun.hpp>
 #include <components/misc/resourcehelpers.hpp>
+#include <components/settings/values.hpp>
 
 #include "../mwbase/environment.hpp"
 #include "../mwbase/windowmanager.hpp"
@@ -43,7 +44,7 @@ namespace MWWorld
     void Class::insertObject(
         const Ptr& ptr, const std::string& mesh, const osg::Quat& rotation, MWPhysics::PhysicsSystem& physics) const
     {
-        if (isItem(ptr) && !mesh.empty())
+        if (isItem(ptr) && !mesh.empty() && Settings::physics().mItemPhysics)
             physics.addObject(ptr, VFS::Path::toNormalized(mesh), rotation, MWPhysics::Layers::DYNAMIC_WORLD);
     }
 

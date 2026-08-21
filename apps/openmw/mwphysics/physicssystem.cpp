@@ -1316,6 +1316,8 @@ namespace MWPhysics
     {
         if (handIndex < 0 || handIndex > 1)
             return;
+        if (!Settings::physics().mItemPhysics)
+            enabled = false;
         VRHandCollider& hand = mVRHands[static_cast<std::size_t>(handIndex)];
         hand.mEnabled = enabled;
         while (hand.mBones.size() > bones.size())
@@ -1400,6 +1402,12 @@ namespace MWPhysics
     {
         if (!mTaskScheduler)
             return;
+
+        if (!Settings::physics().mItemPhysics)
+        {
+            for (VRHandCollider& hand : mVRHands)
+                hand.mEnabled = false;
+        }
 
         ensureVRHandBodies();
         JPH::BodyInterface& bodyInterface = mTaskScheduler->getBodyInterface();
