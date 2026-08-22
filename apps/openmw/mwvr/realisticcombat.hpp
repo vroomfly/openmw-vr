@@ -5,6 +5,12 @@
 #include <components/vr/trackinglistener.hpp>
 #include <components/vr/vr.hpp>
 
+#include <string_view>
+#include <unordered_set>
+#include <vector>
+
+#include <osg/Vec3f>
+
 #include "../mwbase/world.hpp"
 #include "../mwworld/ptr.hpp"
 
@@ -105,6 +111,9 @@ namespace MWVR
 
             osg::Vec3 mPreviousPosition{ 0.f, 0.f, 0.f };
             std::string mSpace;
+            std::vector<osg::Vec3f> mSweepHilt;
+            std::vector<osg::Vec3f> mSweepTip;
+            std::unordered_set<const MWWorld::LiveCellRefBase*> mSlicedThisSwing;
         };
 
     }

@@ -7,6 +7,7 @@
 #include <set>
 #include <span>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include "../mwphysics/vrhandphysics.hpp"
@@ -649,6 +650,12 @@ namespace MWBase
 
         virtual void setVRHandPhysics(
             int handIndex, const std::vector<MWPhysics::VRHandBonePhysics>& bones, bool enabled)
+            = 0;
+        virtual bool sliceWorldObject(const MWWorld::Ptr& object, const osg::Vec3f& planePoint,
+            const osg::Vec3f& planeNormal, const osg::Vec3f& impulse)
+            = 0;
+        virtual std::vector<std::pair<MWWorld::Ptr, osg::Vec3f>> getVRMeleeSliceHits(const MWWorld::Ptr& actor,
+            const std::vector<osg::Vec3f>& hilts, const std::vector<osg::Vec3f>& tips)
             = 0;
 //## VR_PATCH END
     };

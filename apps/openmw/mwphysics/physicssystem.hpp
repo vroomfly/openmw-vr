@@ -9,6 +9,7 @@
 #include <optional>
 #include <span>
 #include <unordered_map>
+#include <utility>
 #include <variant>
 #include <vector>
 
@@ -41,6 +42,8 @@ namespace JPH
 namespace osg
 {
     class Group;
+    class MatrixTransform;
+    class Node;
     class Object;
     class Stats;
     class Geometry;
@@ -175,6 +178,7 @@ namespace MWPhysics
         const Actor* getActor(const MWWorld::ConstPtr& ptr) const;
 
         const Object* getObject(const MWWorld::ConstPtr& ptr) const;
+        Object* getObject(const MWWorld::Ptr& ptr);
 
         Projectile* getProjectile(int projectileId) const;
 
@@ -279,6 +283,10 @@ namespace MWPhysics
         // ## VR_PATCH BEGIN
         void setVRHandPhysics(
             int handIndex, const std::vector<VRHandBonePhysics>& bones, bool enabled);
+        bool sliceWorldObject(const MWWorld::Ptr& object, const osg::Vec3f& planePoint,
+            const osg::Vec3f& planeNormal, const osg::Vec3f& impulse);
+        std::vector<std::pair<MWWorld::Ptr, osg::Vec3f>> collectSliceHits(const MWWorld::ConstPtr& actor,
+            const std::vector<osg::Vec3f>& hilts, const std::vector<osg::Vec3f>& tips) const;
         // ## VR_PATCH END
 
         void reportCollision(const osg::Vec3f& position, const osg::Vec3f& normal);
@@ -310,6 +318,8 @@ namespace MWPhysics
         void updateWater();
         void updatePtrHolders();
         void syncDynamicObjects();
+        void syncSliceDebris();
+        void destroySliceDebris();
         void ensureVRHandBodies();
         void updateVRHandBodies(float dt);
         void destroyVRHandBodies();
@@ -353,6 +363,14 @@ namespace MWPhysics
             bool mEnabled = false;
         };
         std::array<VRHandCollider, 2> mVRHands;
+
+        struct SliceDebris
+        {
+            JPH::Body* mBody = nullptr;
+            osg::ref_ptr<osg::MatrixTransform> mNode;
+            osg::ref_ptr<osg::Node> mAnchor;
+        };
+        std::vector<SliceDebris> mSliceDebris;
 
         using HeightFieldMap = std::map<std::pair<int, int>, std::unique_ptr<HeightField>>;
         HeightFieldMap mHeightFields;

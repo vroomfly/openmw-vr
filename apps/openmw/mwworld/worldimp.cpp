@@ -3923,6 +3923,18 @@ namespace MWWorld
         mPhysics->setVRHandPhysics(handIndex, bones, enabled);
     }
 
+    bool World::sliceWorldObject(const MWWorld::Ptr& object, const osg::Vec3f& planePoint,
+        const osg::Vec3f& planeNormal, const osg::Vec3f& impulse)
+    {
+        return mPhysics->sliceWorldObject(object, planePoint, planeNormal, impulse);
+    }
+
+    std::vector<std::pair<MWWorld::Ptr, osg::Vec3f>> World::getVRMeleeSliceHits(const MWWorld::Ptr& actor,
+        const std::vector<osg::Vec3f>& hilts, const std::vector<osg::Vec3f>& tips)
+    {
+        return mPhysics->collectSliceHits(actor, hilts, tips);
+    }
+
 //## VR_PATCH END
 
     bool World::isAreaOccupiedByOtherActor(const MWWorld::ConstPtr& actor, const osg::Vec3f& position) const

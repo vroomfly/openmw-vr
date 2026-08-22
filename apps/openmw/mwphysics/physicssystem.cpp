@@ -1,4 +1,6 @@
 #include "physicssystem.hpp"
+#include "meshslicer.hpp"
+#include "joltlayers.hpp"
 
 #include <algorithm>
 #include <array>
@@ -6,15 +8,20 @@
 #include <cstdarg>
 #include <cstdint>
 #include <limits>
+#include <map>
 #include <memory>
+#include <utility>
 #include <vector>
 
 #include <osg/Depth>
 #include <osg/Fog>
+#include <osg/Geode>
 #include <osg/Geometry>
 #include <osg/Group>
 #include <osg/Material>
 #include <osg/Math>
+#include <osg/MatrixTransform>
+#include <osg/Node>
 #include <osg/PrimitiveSet>
 #include <osg/Stats>
 #include <osg/Timer>
@@ -379,6 +386,7 @@ namespace MWPhysics
         mResourceSystem->removeResourceManager(mShapeManager.get());
         mWaterInstance.reset();
         destroyVRHandBodies();
+        destroySliceDebris();
         if (mItemPhysicsDebugRoot && mParentNode)
             mParentNode->removeChild(mItemPhysicsDebugRoot);
         mItemPhysicsDebugGeom = nullptr;
@@ -451,9 +459,9 @@ namespace MWPhysics
         const osg::Vec3f& origin, const osg::Quat& orient, float queryDistance)
     {
         const int hitmask
-            = Layers::WORLD | Layers::DOOR | Layers::HEIGHTMAP | Layers::ACTOR | Layers::ACTOR_WORLD;
+            = Layers::WORLD | Layers::DOOR | Layers::HEIGHTMAP | Layers::ACTOR | Layers::ITEM_MESH;
         RayCastingResult result = castRay(origin, origin + (orient * osg::Vec3f(0.0f, queryDistance, 0.0f)), { actor },
-            {}, hitmask, Layers::ACTOR);
+            {}, hitmask, 0xff);
 
         if (result.mHit)
         {
@@ -530,7 +538,7 @@ namespace MWPhysics
             osg::Vec3f mNormal;
         };
 
-        const int queryObjectMask = getQueryObjectMask(hitmask, Layers::ACTOR);
+        const int queryObjectMask = getQueryObjectMask(hitmask, 0xff);
         if (queryObjectMask == 0)
             return std::make_pair(MWWorld::Ptr(), osg::Vec3f());
 
@@ -557,6 +565,71 @@ namespace MWPhysics
         return std::make_pair(MWWorld::Ptr(), osg::Vec3f());
     }
     // ## VR_PATCH END
+
+    std::vector<std::pair<MWWorld::Ptr, osg::Vec3f>> PhysicsSystem::collectSliceHits(
+        const MWWorld::ConstPtr& actor, const std::vector<osg::Vec3f>& hilts, const std::vector<osg::Vec3f>& tips) const
+    {
+        std::vector<std::pair<MWWorld::Ptr, osg::Vec3f>> hits;
+        if (hilts.empty() || hilts.size() != tips.size())
+            return hits;
+
+        const int hitmask = Layers::WORLD | Layers::ITEM_MESH;
+        const int queryObjectMask = getQueryObjectMask(hitmask, 0xff);
+        if (queryObjectMask == 0)
+            return hits;
+        const std::uint32_t queryBroadPhaseMask = getQueryBroadPhaseMask(queryObjectMask, mBPLayerInterface);
+        if (queryBroadPhaseMask == 0)
+            return hits;
+
+        MaskedBroadPhaseLayerFilter broadphaseLayerFilter(queryBroadPhaseMask);
+        MaskedObjectLayerFilter objectLayerFilter(queryObjectMask);
+        JoltTargetBodiesFilter bodyFilter;
+        if (const Actor* physactor = getActor(actor))
+            bodyFilter.IgnoreBody(physactor->getPhysicsBody());
+
+        JPH::RayCastSettings raySettings;
+        raySettings.mBackFaceModeTriangles = JPH::EBackFaceMode::CollideWithBackFaces;
+
+        std::map<const MWWorld::LiveCellRefBase*, std::pair<MWWorld::Ptr, osg::Vec3f>> unique;
+
+        auto castSegment = [&](const osg::Vec3f& from, const osg::Vec3f& to) {
+            if ((to - from).length2() < 1.0e-4f)
+                return;
+            JPH::RRayCast ray(Misc::Convert::toJolt<JPH::RVec3>(from), Misc::Convert::toJolt<JPH::Vec3>(to - from));
+            JPH::AllHitCollisionCollector<JPH::CastRayCollector> collector;
+            mPhysicsSystem.GetNarrowPhaseQuery().CastRay(
+                ray, raySettings, collector, broadphaseLayerFilter, objectLayerFilter, bodyFilter);
+            for (const JPH::RayCastResult& hit : collector.mHits)
+            {
+                JPH::BodyLockRead lock(mPhysicsSystem.GetBodyLockInterface(), hit.mBodyID);
+                if (!lock.Succeeded())
+                    continue;
+                PtrHolder* holder = Misc::Convert::toPointerFromUserData<PtrHolder>(lock.GetBody().GetUserData());
+                if (!holder)
+                    continue;
+                MWWorld::Ptr ptr = holder->getPtr();
+                if (ptr.isEmpty())
+                    continue;
+                const osg::Vec3f point = Misc::Convert::toOsg(ray.GetPointOnRay(hit.mFraction));
+                unique.emplace(ptr.mRef, std::make_pair(ptr, point));
+            }
+        };
+
+        for (size_t i = 0; i < hilts.size(); ++i)
+        {
+            castSegment(hilts[i], tips[i]);
+            if (i > 0)
+            {
+                castSegment(tips[i - 1], tips[i]);
+                castSegment(hilts[i - 1], hilts[i]);
+            }
+        }
+
+        hits.reserve(unique.size());
+        for (auto& [_, hit] : unique)
+            hits.push_back(std::move(hit));
+        return hits;
+    }
 
     RayCastingResult PhysicsSystem::castRay(const osg::Vec3f& from, const osg::Vec3f& to,
         const std::vector<MWWorld::ConstPtr>& ignore, const std::vector<MWWorld::Ptr>& targets, int mask,
@@ -988,6 +1061,196 @@ namespace MWPhysics
         return nullptr;
     }
 
+    Object* PhysicsSystem::getObject(const MWWorld::Ptr& ptr)
+    {
+        ObjectMap::iterator found = mObjects.find(ptr.mRef);
+        if (found != mObjects.end())
+            return found->second.get();
+        return nullptr;
+    }
+
+    bool PhysicsSystem::sliceWorldObject(const MWWorld::Ptr& object, const osg::Vec3f& planePoint,
+        const osg::Vec3f& planeNormal, const osg::Vec3f& impulse)
+    {
+        if (object.isEmpty() || !mTaskScheduler)
+            return false;
+
+        Object* physObject = getObject(object);
+        if (!physObject || physObject->isDynamic() || physObject->isAnimated())
+            return false;
+
+        osg::Node* baseNode = object.getRefData().getBaseNode();
+        if (!baseNode)
+            return false;
+
+        const osg::NodePathList paths = baseNode->getParentalNodePaths();
+        if (paths.empty())
+            return false;
+        const osg::Matrixd localToWorld = osg::computeLocalToWorld(paths.front());
+        const osg::Matrixd worldToLocal = osg::Matrixd::inverse(localToWorld);
+
+        std::vector<SliceTriangle> triangles = collectLocalTriangles(*baseNode);
+        if (triangles.size() < 4)
+            return false;
+
+        osg::Vec3f minP(std::numeric_limits<float>::max(), std::numeric_limits<float>::max(),
+            std::numeric_limits<float>::max());
+        osg::Vec3f maxP(-minP.x(), -minP.y(), -minP.z());
+        for (const SliceTriangle& tri : triangles)
+        {
+            for (int i = 0; i < 3; ++i)
+            {
+                minP.x() = std::min(minP.x(), tri.v[i].x());
+                minP.y() = std::min(minP.y(), tri.v[i].y());
+                minP.z() = std::min(minP.z(), tri.v[i].z());
+                maxP.x() = std::max(maxP.x(), tri.v[i].x());
+                maxP.y() = std::max(maxP.y(), tri.v[i].y());
+                maxP.z() = std::max(maxP.z(), tri.v[i].z());
+            }
+        }
+        if ((maxP - minP).length() > 400.f)
+            return false;
+
+        const osg::Vec3f localPoint = planePoint * worldToLocal;
+        osg::Vec3f localNormal = osg::Matrixd::transform3x3(planeNormal, worldToLocal);
+        if (localNormal.normalize() < 1.0e-4f)
+            return false;
+
+        SliceResult sliced = sliceMesh(triangles, localPoint, localNormal);
+        if (!sliced.mDidCut || sliced.mRemainder.mTriangles.size() < 4)
+        {
+            Log(Debug::Verbose) << "Slice skipped for '" << object.getCellRef().getRefId()
+                                << "' cut=" << sliced.mDidCut
+                                << " remainderTris=" << sliced.mRemainder.mTriangles.size()
+                                << " debris=" << sliced.mDebris.size();
+            return false;
+        }
+
+        hideOriginalDrawables(*baseNode);
+        osg::ref_ptr<osg::Geode> remainderGeode = meshPieceToGeode(sliced.mRemainder);
+        remainderGeode->setNodeMask(baseNode->getNodeMask());
+        if (osg::Group* group = baseNode->asGroup())
+            group->addChild(remainderGeode);
+        else
+            return false;
+        if (mResourceSystem)
+            mResourceSystem->getSceneManager()->recreateShaders(remainderGeode);
+
+        if (JPH::Ref<JPH::Shape> remainderShape = meshPieceToMeshShape(sliced.mRemainder))
+            physObject->replaceSlicedCollisionShape(remainderShape);
+
+        const osg::Quat worldRot = localToWorld.getRotate();
+        JPH::BodyInterface& bodyInterface = mTaskScheduler->getBodyInterface();
+        for (MeshPiece& debris : sliced.mDebris)
+        {
+            JPH::Ref<JPH::Shape> hull = meshPieceToConvexHull(debris);
+            if (!hull)
+                continue;
+
+            MeshPiece visual = debris;
+            for (SliceTriangle& tri : visual.mTriangles)
+            {
+                for (int i = 0; i < 3; ++i)
+                    tri.v[i] -= debris.mCentroid;
+            }
+            osg::ref_ptr<osg::Geode> geode = meshPieceToGeode(visual);
+
+            const osg::Vec3f worldCentroid = debris.mCentroid * localToWorld;
+            osg::ref_ptr<osg::MatrixTransform> node = new osg::MatrixTransform;
+            node->setName("slice-debris");
+            node->setNodeMask(baseNode->getNodeMask() ? baseNode->getNodeMask() : MWRender::Mask_Static);
+            const osg::Matrixd bodyWorld = osg::Matrixd::rotate(worldRot) * osg::Matrixd::translate(worldCentroid);
+            node->setMatrix(bodyWorld * worldToLocal);
+            node->addChild(geode);
+            if (osg::Group* group = baseNode->asGroup())
+                group->addChild(node);
+            else if (mParentNode)
+                mParentNode->addChild(node);
+            if (mResourceSystem)
+                mResourceSystem->getSceneManager()->recreateShaders(geode);
+
+            JPH::BodyCreationSettings settings = PhysicsSystemHelpers::makePhysicsBodySettings(
+                hull.GetPtr(), worldCentroid, worldRot, Layers::DYNAMIC_WORLD, JPH::EMotionType::Dynamic);
+            settings.mAllowSleeping = true;
+            settings.mFriction = 0.6f;
+            settings.mRestitution = 0.12f;
+            settings.mLinearDamping = 0.05f;
+            settings.mAngularDamping = 0.15f;
+            settings.mOverrideMassProperties = JPH::EOverrideMassProperties::CalculateInertia;
+            settings.mMassPropertiesOverride.mMass = std::max(0.4f, debris.mArea * 0.015f);
+            settings.mGravityFactor = 1.0f;
+            settings.mMotionQuality = JPH::EMotionQuality::LinearCast;
+
+            SliceDebris piece;
+            piece.mBody = mTaskScheduler->createPhysicsBody(settings);
+            piece.mNode = std::move(node);
+            piece.mAnchor = baseNode;
+            if (!piece.mBody)
+                continue;
+            piece.mBody->SetUserData(0);
+            mTaskScheduler->addCollisionObject(piece.mBody, true);
+            bodyInterface.SetLinearVelocity(
+                piece.mBody->GetID(), Misc::Convert::toJolt<JPH::Vec3>(impulse));
+            mSliceDebris.push_back(std::move(piece));
+        }
+
+        Log(Debug::Info) << "Sliced '" << object.getCellRef().getRefId() << "' into " << sliced.mDebris.size()
+                         << " debris piece(s)";
+        return true;
+    }
+
+    void PhysicsSystem::syncSliceDebris()
+    {
+        if (!mTaskScheduler)
+            return;
+        JPH::BodyInterface& bodyInterface = mTaskScheduler->getBodyInterface();
+        for (SliceDebris& debris : mSliceDebris)
+        {
+            if (!debris.mBody || !debris.mNode)
+                continue;
+            JPH::RVec3 pos;
+            JPH::Quat rot;
+            bodyInterface.GetPositionAndRotation(debris.mBody->GetID(), pos, rot);
+            osg::Matrixd bodyWorld = osg::Matrixd::rotate(osg::Quat(rot.GetX(), rot.GetY(), rot.GetZ(), rot.GetW()))
+                * osg::Matrixd::translate(Misc::Convert::toOsg(pos));
+            if (debris.mAnchor && !debris.mAnchor->getParentalNodePaths().empty())
+            {
+                const osg::Matrixd anchorWorld
+                    = osg::computeLocalToWorld(debris.mAnchor->getParentalNodePaths().front());
+                debris.mNode->setMatrix(bodyWorld * osg::Matrixd::inverse(anchorWorld));
+            }
+            else
+                debris.mNode->setMatrix(bodyWorld);
+        }
+    }
+
+    void PhysicsSystem::destroySliceDebris()
+    {
+        if (mTaskScheduler)
+        {
+            for (SliceDebris& debris : mSliceDebris)
+            {
+                if (debris.mBody)
+                {
+                    mTaskScheduler->removeCollisionObject(debris.mBody);
+                    mTaskScheduler->destroyCollisionObject(debris.mBody);
+                    debris.mBody = nullptr;
+                }
+                if (debris.mNode)
+                {
+                    if (debris.mAnchor)
+                    {
+                        if (osg::Group* group = debris.mAnchor->asGroup())
+                            group->removeChild(debris.mNode);
+                    }
+                    else if (mParentNode)
+                        mParentNode->removeChild(debris.mNode);
+                }
+            }
+        }
+        mSliceDebris.clear();
+    }
+
     Projectile* PhysicsSystem::getProjectile(int projectileId) const
     {
         ProjectileMap::const_iterator found = mProjectiles.find(projectileId);
@@ -1235,6 +1498,7 @@ namespace MWPhysics
         }
 
         syncDynamicObjects();
+        syncSliceDebris();
 
 #ifdef JPH_PROFILE_ENABLED
         JPH_PROFILE_NEXTFRAME();

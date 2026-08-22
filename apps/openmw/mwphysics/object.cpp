@@ -26,6 +26,7 @@
 #include <Jolt/Physics/Collision/Shape/ConvexHullShape.h>
 #include <Jolt/Physics/Collision/Shape/DecoratedShape.h>
 #include <Jolt/Physics/Collision/Shape/MutableCompoundShape.h>
+#include <Jolt/Physics/Collision/Shape/MeshShape.h>
 #include <Jolt/Physics/Collision/Shape/RotatedTranslatedShape.h>
 #include <Jolt/Physics/Collision/Shape/ScaledShape.h>
 #include <Jolt/Physics/Collision/Shape/Shape.h>
@@ -388,6 +389,27 @@ namespace MWPhysics
     {
         return !mDynamic && mShapeInstance && mShapeInstance->mCollisionShape
             && mShapeInstance->mVisualCollisionType == Resource::VisualCollisionType::None;
+    }
+
+    void Object::replaceSlicedCollisionShape(JPH::Ref<JPH::Shape> shape)
+    {
+        if (!shape || !mTaskScheduler)
+            return;
+
+        JPH::BodyInterface& bodyInterface = mTaskScheduler->getBodyInterface();
+        JPH::Shape* finalShape = mUsesScaledShape
+            ? new JPH::ScaledShape(shape.GetPtr(), Misc::Convert::toJolt<JPH::Vec3>(mScale))
+            : shape.GetPtr();
+
+        if (mItemPhysicsBody)
+        {
+            mBaseItemShape = shape;
+            bodyInterface.SetShape(mItemPhysicsBody->GetID(), finalShape, false, JPH::EActivation::DontActivate);
+            return;
+        }
+
+        mBasePhysicsShape = shape;
+        bodyInterface.SetShape(getPhysicsBody(), finalShape, false, JPH::EActivation::DontActivate);
     }
 
     void Object::applySimulationTransform(const osg::Vec3f& position, const osg::Quat& rotation)

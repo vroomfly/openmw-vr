@@ -710,6 +710,10 @@ namespace MWWorld
 
         void setVRHandPhysics(
             int handIndex, const std::vector<MWPhysics::VRHandBonePhysics>& bones, bool enabled) override;
+        bool sliceWorldObject(const MWWorld::Ptr& object, const osg::Vec3f& planePoint, const osg::Vec3f& planeNormal,
+            const osg::Vec3f& impulse) override;
+        std::vector<std::pair<MWWorld::Ptr, osg::Vec3f>> getVRMeleeSliceHits(const MWWorld::Ptr& actor,
+            const std::vector<osg::Vec3f>& hilts, const std::vector<osg::Vec3f>& tips) override;
 //## VR_PATCH END
     };
 }

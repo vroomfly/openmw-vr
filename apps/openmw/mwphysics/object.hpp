@@ -56,6 +56,8 @@ namespace MWPhysics
         bool isScaleIdentity() const { return mScale == osg::Vec3f(1.0f, 1.0f, 1.0f); }
 
         bool isDynamic() const { return mDynamic; }
+        /// Replace the item-mesh body, or the main body if this object has no dual collider.
+        void replaceSlicedCollisionShape(JPH::Ref<JPH::Shape> shape);
         bool shouldAffectNavMesh() const;
         void applySimulationTransform(const osg::Vec3f& position, const osg::Quat& rotation);
         bool tryReadActiveTransform(osg::Vec3f& position, osg::Quat& rotation) const;

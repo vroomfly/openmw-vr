@@ -1,9 +1,11 @@
 #include "realisticcombat.hpp"
 #include "openxrinput.hpp"
+#include "vrinputmanager.hpp"
 #include "vrutil.hpp"
 
 #include "../mwbase/environment.hpp"
 #include "../mwbase/soundmanager.hpp"
+#include "../mwbase/world.hpp"
 
 #include "../mwmechanics/weapontype.hpp"
 #include "../mwmechanics/npcstats.hpp"
@@ -12,11 +14,16 @@
 #include "../mwworld/esmstore.hpp"
 
 #include <components/debug/debuglog.hpp>
+#include <components/esm3/loadstat.hpp>
+#include <components/esm3/loadweap.hpp>
+#include <components/esm3/loadsoun.hpp>
 #include <components/settings/settings.hpp>
 #include <components/vr/trackingmanager.hpp>
 #include <components/xr/session.hpp>
-#include <components/esm3/loadweap.hpp>
-#include <components/esm3/loadsoun.hpp>
+
+#include <osg/Matrixd>
+#include <osg/Node>
+#include <osg/Transform>
 
 namespace MWVR
 {
@@ -67,6 +74,21 @@ namespace MWVR
             Log(Debug::Verbose) << "realistic combat maximum swing velocity: " << mMaxVelocity;
         }
 
+        static bool isSlicingWeapon(int type)
+        {
+            switch (type)
+            {
+                case ESM::Weapon::ShortBladeOneHand:
+                case ESM::Weapon::LongBladeOneHand:
+                case ESM::Weapon::LongBladeTwoHand:
+                case ESM::Weapon::AxeOneHand:
+                case ESM::Weapon::AxeTwoHand:
+                    return true;
+                default:
+                    return false;
+            }
+        }
+
         bool StateMachine::canSwing()
         {
             if (mSwingType >= 0)
@@ -93,6 +115,9 @@ namespace MWVR
             mVelocity = 0.f;
             mPreviousPosition = osg::Vec3(0.f, 0.f, 0.f);
             mState = SwingState_Ready;
+            mSweepHilt.clear();
+            mSweepTip.clear();
+            mSlicedThisSwing.clear();
         }
 
         static bool isMeleeWeapon(int type)
@@ -182,6 +207,29 @@ namespace MWVR
             osg::Vec3 swingVector = movement / dt;
             osg::Vec3 swingDirection = swingVector;
             swingDirection.normalize();
+
+            if (mState == SwingState_Launch || mState == SwingState_Swing)
+            {
+                osg::Node* aimNode = VRInputManager::instance().vrAimNode();
+                if (aimNode && !aimNode->getParentalNodePaths().empty())
+                {
+                    const osg::Matrixd worldMatrix
+                        = osg::computeLocalToWorld(aimNode->getParentalNodePaths().front());
+                    const osg::Vec3f hilt = worldMatrix.getTrans();
+                    osg::Vec3f bladeDir = worldMatrix.getRotate() * osg::Vec3f(0.f, 1.f, 0.f);
+                    if (bladeDir.normalize() >= 1.0e-4f)
+                    {
+                        constexpr float bladeLength = 80.f;
+                        if (mSweepHilt.size() >= 48)
+                        {
+                            mSweepHilt.erase(mSweepHilt.begin());
+                            mSweepTip.erase(mSweepTip.begin());
+                        }
+                        mSweepHilt.push_back(hilt);
+                        mSweepTip.push_back(hilt + bladeDir * bladeLength);
+                    }
+                }
+            }
 
             // Compute swing velocities
 
@@ -275,6 +323,9 @@ namespace MWVR
 
         void StateMachine::transition_readyToLaunch()
         {
+            mSweepHilt.clear();
+            mSweepTip.clear();
+            mSlicedThisSwing.clear();
             transition(SwingState_Launch, false);
         }
 
@@ -337,6 +388,37 @@ namespace MWVR
             {
                 auto hit = mPtr.getClass().evaluateHit(mPtr, victim);
                 transition_swingingToImpact(hit.mVictim, hit.mHitPosition, hit.mSuccess);
+                return;
+            }
+
+            const int weaponType = MWBase::Environment::get().getWorld()->getActiveWeaponType();
+            if (isSlicingWeapon(weaponType) && mSwingType != ESM::Weapon::AT_Thrust && mSweepTip.size() >= 2)
+            {
+                const osg::Vec3f blade = mSweepTip.back() - mSweepHilt.back();
+                osg::Vec3f swing = mSweepTip.back() - mSweepTip.front();
+                if (swing.length2() < 25.f)
+                    swing = mSweepHilt.back() - mSweepHilt.front();
+                osg::Vec3f planeNormal = swing ^ blade;
+                if (planeNormal.normalize() < 1.0e-4f)
+                    planeNormal = blade ^ osg::Vec3f(0.f, 0.f, 1.f);
+                if (planeNormal.normalize() >= 1.0e-4f)
+                {
+                    osg::Vec3f swingDir = swing;
+                    if (swingDir.normalize() < 1.0e-4f)
+                        swingDir = planeNormal;
+                    const osg::Vec3f impulse = swingDir * (80.f * std::max(0.25f, mStrength));
+                    auto world = MWBase::Environment::get().getWorld();
+                    const auto hits = world->getVRMeleeSliceHits(mPtr, mSweepHilt, mSweepTip);
+                    for (const auto& hit : hits)
+                    {
+                        if (hit.first.isEmpty() || hit.first.getType() != ESM::Static::sRecordId)
+                            continue;
+                        if (mSlicedThisSwing.count(hit.first.mRef))
+                            continue;
+                        if (world->sliceWorldObject(hit.first, hit.second, planeNormal, impulse))
+                            mSlicedThisSwing.insert(hit.first.mRef);
+                    }
+                }
             }
         }
 
