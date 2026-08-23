@@ -54,7 +54,8 @@ Debris is **not** an ESM `Ptr` and **not saved**. Reloading the cell restores th
 
 ## Pitfalls
 
-- Buildings are skipped by the 400-unit diagonal cap. Raise it only if you want to cut architecture.
+- Cell-ref / PAT scale is stripped when triangles are collected in local space. The leftover mesh inherits that scale from the object node; debris is placed in world space so its verts and hull are scaled by the same factor. Without that, a 0.5x rock sheds full-size chunks.
+- Buildings are skipped by the max-object-size diagonal cap (now measured after object scale). Raise it only if you want to cut architecture.
 - Separate NiTriShapes that do not weld (gap > 1.5) are already separate components; cutting one board will not knock off a neighboring unwelded board unless the plane splits that board.
 - One cut per swing (transitions to Impact). Swing again to cut further.
 - `world.hpp` changes are expensive to compile.

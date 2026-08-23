@@ -168,6 +168,36 @@ namespace
         return false;
     }
 
+    osg::Vec3f getVisualObjectScale(const osg::Node* baseNode, const MWWorld::ConstPtr& ptr)
+    {
+        if (const auto* pat = dynamic_cast<const SceneUtil::PositionAttitudeTransform*>(baseNode))
+        {
+            const osg::Vec3f& scale = pat->getScale();
+            if (scale.x() != 0.f && scale.y() != 0.f && scale.z() != 0.f)
+                return scale;
+        }
+        const float scale = ptr.isEmpty() ? 1.f : ptr.getCellRef().getScale();
+        return osg::Vec3f(scale, scale, scale);
+    }
+
+    void applyMeshPieceScale(MWPhysics::MeshPiece& piece, const osg::Vec3f& scale)
+    {
+        if (scale == osg::Vec3f(1.f, 1.f, 1.f))
+            return;
+        for (MWPhysics::SliceTriangle& tri : piece.mTriangles)
+        {
+            for (int i = 0; i < 3; ++i)
+            {
+                tri.v[i] = osg::componentMultiply(tri.v[i], scale);
+                osg::Vec3f normal = osg::componentDivide(tri.n[i], scale);
+                if (normal.normalize() > 0.f)
+                    tri.n[i] = normal;
+            }
+        }
+        piece.mCentroid = osg::componentMultiply(piece.mCentroid, scale);
+        piece.mArea *= std::abs(scale.x() * scale.y());
+    }
+
     void simCollideBodyVsBody(const JPH::Body& inBody1, const JPH::Body& inBody2,
         JPH::Mat44Arg inCenterOfMassTransform1, JPH::Mat44Arg inCenterOfMassTransform2,
         JPH::CollideShapeSettings& ioCollideShapeSettings, JPH::CollideShapeCollector& ioCollector,
@@ -1184,8 +1214,9 @@ namespace MWPhysics
                 maxP.z() = std::max(maxP.z(), tri.v[i].z());
             }
         }
+        const osg::Vec3f objectScale = getVisualObjectScale(baseNode, object);
         const float maxObjectSize = Settings::physics().mSwordSliceMaxObjectSize;
-        if (maxObjectSize > 0.f && (maxP - minP).length() > maxObjectSize)
+        if (maxObjectSize > 0.f && osg::componentMultiply(maxP - minP, objectScale).length() > maxObjectSize)
             return false;
 
         const osg::Vec3f localPoint = planePoint * worldToLocal;
@@ -1226,19 +1257,24 @@ namespace MWPhysics
         JPH::BodyInterface& bodyInterface = mTaskScheduler->getBodyInterface();
         for (MeshPiece& debris : sliced.mDebris)
         {
-            JPH::Ref<JPH::Shape> hull = meshPieceToConvexHull(debris);
+            // Placement scale lives on the base PAT. Remainder geometry stays a child of
+            // that node so it inherits the scale; debris is placed in world space and
+            // must have the same scale baked in or chunks come out at the NIF default size.
+            const osg::Vec3f worldCentroid = debris.mCentroid * localToWorld;
+            MeshPiece scaledDebris = debris;
+            applyMeshPieceScale(scaledDebris, objectScale);
+
+            JPH::Ref<JPH::Shape> hull = meshPieceToConvexHull(scaledDebris);
             if (!hull)
                 continue;
 
-            MeshPiece visual = debris;
+            MeshPiece visual = scaledDebris;
             for (SliceTriangle& tri : visual.mTriangles)
             {
                 for (int i = 0; i < 3; ++i)
-                    tri.v[i] -= debris.mCentroid;
+                    tri.v[i] -= scaledDebris.mCentroid;
             }
             osg::ref_ptr<osg::Geode> geode = meshPieceToGeode(visual);
-
-            const osg::Vec3f worldCentroid = debris.mCentroid * localToWorld;
             osg::ref_ptr<osg::MatrixTransform> node = new osg::MatrixTransform;
             node->setName("slice-debris");
             node->setNodeMask(baseNode->getNodeMask() ? baseNode->getNodeMask() : MWRender::Mask_Static);
@@ -1260,7 +1296,7 @@ namespace MWPhysics
             settings.mLinearDamping = 0.05f;
             settings.mAngularDamping = 0.15f;
             settings.mOverrideMassProperties = JPH::EOverrideMassProperties::CalculateInertia;
-            settings.mMassPropertiesOverride.mMass = std::max(0.4f, debris.mArea * 0.015f);
+            settings.mMassPropertiesOverride.mMass = std::max(0.4f, scaledDebris.mArea * 0.015f);
             settings.mGravityFactor = 1.0f;
             settings.mMotionQuality = JPH::EMotionQuality::LinearCast;
 
