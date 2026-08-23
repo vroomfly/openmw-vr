@@ -35,8 +35,8 @@ namespace MWPhysics
     {
         constexpr float sPlaneEps = 0.35f;
         constexpr float sWeld = 1.5f;
-        constexpr float sMinDebrisArea = 40.f;
-        constexpr float sMinRemainderArea = 40.f;
+        // Loop verts this close to a plane belong to the same missing-face patch.
+        constexpr float sHolePlaneEps = 1.5f;
 
         float triangleArea(const SliceTriangle& tri)
         {
@@ -211,7 +211,12 @@ namespace MWPhysics
                     if (node && node->getName() == "slice-debris")
                         return;
                 }
-                drawable.setNodeMask(0);
+                // SceneManager clones nodes but shares Geometry across identical NIFs.
+                // Masking a shared drawable would blank every bottle/cup using that mesh.
+                if (drawable.getNumParents() <= 1)
+                    drawable.setNodeMask(0);
+                else if (getNodePath().size() >= 2)
+                    getNodePath()[getNodePath().size() - 2]->setNodeMask(0);
             }
         };
 
@@ -433,6 +438,363 @@ namespace MWPhysics
             piece.mArea = pieceArea(piece.mTriangles);
             piece.mCentroid = pieceCentroid(piece.mTriangles);
             return piece;
+        }
+
+        struct MeshTopo
+        {
+            std::vector<osg::Vec3f> verts;
+            std::vector<std::array<int, 3>> idx;
+            std::map<std::pair<int, int>, int> directed;
+        };
+
+        MeshTopo buildTopo(const std::vector<SliceTriangle>& tris)
+        {
+            MeshTopo topo;
+            std::unordered_map<int64_t, int> weld;
+            topo.idx.resize(tris.size());
+            for (size_t i = 0; i < tris.size(); ++i)
+            {
+                for (int k = 0; k < 3; ++k)
+                    topo.idx[i][static_cast<size_t>(k)] = weldIndex(tris[i].v[k], weld, topo.verts);
+                for (int k = 0; k < 3; ++k)
+                {
+                    const int a = topo.idx[i][static_cast<size_t>(k)];
+                    const int b = topo.idx[i][static_cast<size_t>((k + 1) % 3)];
+                    if (a != b)
+                        ++topo.directed[{ a, b }];
+                }
+            }
+            return topo;
+        }
+
+        bool isBoundaryEdge(const MeshTopo& topo, int a, int b)
+        {
+            const auto fwd = topo.directed.find({ a, b });
+            if (fwd == topo.directed.end() || fwd->second == 0)
+                return false;
+            const auto rev = topo.directed.find({ b, a });
+            return rev == topo.directed.end() || rev->second == 0;
+        }
+
+        std::vector<std::vector<int>> boundaryLoops(const MeshTopo& topo)
+        {
+            std::unordered_map<int, std::vector<int>> outAdj;
+            for (const auto& [key, count] : topo.directed)
+            {
+                if (count <= 0 || !isBoundaryEdge(topo, key.first, key.second))
+                    continue;
+                outAdj[key.first].push_back(key.second);
+            }
+            if (outAdj.empty())
+                return {};
+
+            std::set<std::pair<int, int>> used;
+            std::vector<std::vector<int>> loops;
+            for (const auto& [start, nexts] : outAdj)
+            {
+                for (int first : nexts)
+                {
+                    if (used.count({ start, first }))
+                        continue;
+                    std::vector<int> loop;
+                    int cur = start;
+                    int nxt = first;
+                    bool closed = false;
+                    for (int step = 0; step < static_cast<int>(topo.verts.size()) + 4; ++step)
+                    {
+                        if (used.count({ cur, nxt }))
+                            break;
+                        used.insert({ cur, nxt });
+                        loop.push_back(cur);
+                        cur = nxt;
+                        if (cur == start)
+                        {
+                            closed = true;
+                            break;
+                        }
+                        auto it = outAdj.find(cur);
+                        if (it == outAdj.end() || it->second.empty())
+                            break;
+                        int chosen = -1;
+                        for (int cand : it->second)
+                        {
+                            if (!used.count({ cur, cand }))
+                            {
+                                chosen = cand;
+                                break;
+                            }
+                        }
+                        if (chosen < 0)
+                            break;
+                        nxt = chosen;
+                    }
+                    if (closed && loop.size() >= 3)
+                        loops.push_back(std::move(loop));
+                }
+            }
+            return loops;
+        }
+
+        osg::Vec2f projectToPlane(const osg::Vec3f& p, const osg::Vec3f& tangent, const osg::Vec3f& bitangent)
+        {
+            return osg::Vec2f(p * tangent, p * bitangent);
+        }
+
+        bool pointInTriangle2D(const osg::Vec2f& p, const osg::Vec2f& a, const osg::Vec2f& b, const osg::Vec2f& c)
+        {
+            const osg::Vec2f v0 = c - a;
+            const osg::Vec2f v1 = b - a;
+            const osg::Vec2f v2 = p - a;
+            const float d00 = v0 * v0;
+            const float d01 = v0 * v1;
+            const float d11 = v1 * v1;
+            const float d20 = v0 * v2;
+            const float d21 = v1 * v2;
+            const float denom = d00 * d11 - d01 * d01;
+            if (std::abs(denom) < 1.0e-12f)
+                return false;
+            const float v = (d11 * d20 - d01 * d21) / denom;
+            const float w = (d00 * d21 - d01 * d20) / denom;
+            const float u = 1.f - v - w;
+            constexpr float eps = -1.0e-3f;
+            return u >= eps && v >= eps && w >= eps;
+        }
+
+        osg::Vec3f newellNormal(const std::vector<osg::Vec3f>& pts)
+        {
+            osg::Vec3f n(0.f, 0.f, 0.f);
+            if (pts.size() < 3)
+                return n;
+            for (size_t i = 0; i < pts.size(); ++i)
+            {
+                const osg::Vec3f& a = pts[i];
+                const osg::Vec3f& b = pts[(i + 1) % pts.size()];
+                n.x() += (a.y() - b.y()) * (a.z() + b.z());
+                n.y() += (a.z() - b.z()) * (a.x() + b.x());
+                n.z() += (a.x() - b.x()) * (a.y() + b.y());
+            }
+            n.normalize();
+            return n;
+        }
+
+        float maxPlaneDist(const std::vector<osg::Vec3f>& pts, const osg::Vec3f& planePoint, const osg::Vec3f& n)
+        {
+            float maxDist = 0.f;
+            for (const osg::Vec3f& p : pts)
+                maxDist = std::max(maxDist, std::abs((p - planePoint) * n));
+            return maxDist;
+        }
+
+        void makePlaneBasis(const osg::Vec3f& n, osg::Vec3f& tangent, osg::Vec3f& bitangent)
+        {
+            tangent = n ^ osg::Vec3f(0.f, 0.f, 1.f);
+            if (tangent.length2() < 1.0e-4f)
+                tangent = n ^ osg::Vec3f(0.f, 1.f, 0.f);
+            tangent.normalize();
+            bitangent = n ^ tangent;
+        }
+
+        int64_t planeKey(osg::Vec3f n, float d)
+        {
+            if (n.z() < -1.0e-4f || (std::abs(n.z()) <= 1.0e-4f && n.y() < -1.0e-4f)
+                || (std::abs(n.z()) <= 1.0e-4f && std::abs(n.y()) <= 1.0e-4f && n.x() < 0.f))
+            {
+                n = -n;
+                d = -d;
+            }
+            const auto qn = [](float v) { return static_cast<int>(std::lround(v * 20.f)); };
+            const int nx = qn(n.x());
+            const int ny = qn(n.y());
+            const int nz = qn(n.z());
+            const int dd = static_cast<int>(std::lround(d / sHolePlaneEps));
+            return (static_cast<int64_t>(static_cast<uint16_t>(nx)) << 48)
+                ^ (static_cast<int64_t>(static_cast<uint16_t>(ny)) << 32)
+                ^ (static_cast<int64_t>(static_cast<uint16_t>(nz)) << 16)
+                ^ static_cast<int64_t>(static_cast<uint16_t>(dd));
+        }
+
+        bool existingFaceOccupies(const std::vector<osg::Vec3f>& poly, const osg::Vec3f& n,
+            const std::vector<SliceTriangle>& tris)
+        {
+            if (poly.size() < 3 || n.length2() < 1.0e-8f)
+                return false;
+            osg::Vec3f centroid(0.f, 0.f, 0.f);
+            for (const osg::Vec3f& p : poly)
+                centroid += p;
+            centroid /= static_cast<float>(poly.size());
+            osg::Vec3f tangent;
+            osg::Vec3f bitangent;
+            makePlaneBasis(n, tangent, bitangent);
+            const osg::Vec2f c2 = projectToPlane(centroid, tangent, bitangent);
+            const osg::Vec3f planePoint = poly.front();
+            for (const SliceTriangle& tri : tris)
+            {
+                int nearCount = 0;
+                for (int k = 0; k < 3; ++k)
+                {
+                    if (std::abs((tri.v[k] - planePoint) * n) <= sHolePlaneEps)
+                        ++nearCount;
+                }
+                if (nearCount < 3)
+                    continue;
+                osg::Vec3f fn = (tri.v[1] - tri.v[0]) ^ (tri.v[2] - tri.v[0]);
+                if (fn.normalize() < 1.0e-4f)
+                    continue;
+                if (std::abs(fn * n) < 0.85f)
+                    continue;
+                osg::Vec2f e0 = projectToPlane(tri.v[0], tangent, bitangent);
+                osg::Vec2f e1 = projectToPlane(tri.v[1], tangent, bitangent);
+                osg::Vec2f e2 = projectToPlane(tri.v[2], tangent, bitangent);
+                if (pointInTriangle2D(c2, e0, e1, e2))
+                    return true;
+            }
+            return false;
+        }
+
+        void appendEarcutLoop(std::vector<SliceTriangle>& out, const std::vector<osg::Vec3f>& pts,
+            const osg::Vec3f& loopNormal, osg::StateSet* stateSet, int meshId, const osg::Vec4f& color)
+        {
+            if (pts.size() < 3 || loopNormal.length2() < 1.0e-8f)
+                return;
+            osg::Vec3f n = loopNormal;
+            if (n.normalize() < 1.0e-4f)
+                return;
+            osg::Vec3f tangent;
+            osg::Vec3f bitangent;
+            makePlaneBasis(n, tangent, bitangent);
+            using Point = std::array<float, 2>;
+            std::vector<Point> ring;
+            ring.reserve(pts.size());
+            for (const osg::Vec3f& p : pts)
+                ring.push_back({ p * tangent, p * bitangent });
+            std::vector<std::vector<Point>> polygon;
+            polygon.push_back(std::move(ring));
+            const std::vector<uint32_t> indices = mapbox::earcut<uint32_t>(polygon);
+            auto uvOf = [&](const osg::Vec3f& p) {
+                return osg::Vec2f((p * tangent) * 0.02f, (p * bitangent) * 0.02f);
+            };
+            for (size_t i = 0; i + 2 < indices.size(); i += 3)
+            {
+                SliceTriangle cap;
+                cap.v[0] = pts[indices[i]];
+                cap.v[1] = pts[indices[i + 1]];
+                cap.v[2] = pts[indices[i + 2]];
+                if (((cap.v[1] - cap.v[0]) ^ (cap.v[2] - cap.v[0])) * n < 0.f)
+                    std::swap(cap.v[1], cap.v[2]);
+                if (triangleArea(cap) <= 1.0e-4f)
+                    continue;
+                cap.n[0] = cap.n[1] = cap.n[2] = n;
+                cap.uv[0] = uvOf(cap.v[0]);
+                cap.uv[1] = uvOf(cap.v[1]);
+                cap.uv[2] = uvOf(cap.v[2]);
+                cap.c[0] = cap.c[1] = cap.c[2] = color;
+                cap.mStateSet = stateSet;
+                cap.mMeshId = meshId;
+                out.push_back(cap);
+            }
+        }
+
+        std::vector<osg::Vec3f> vertsOnPlane(const std::vector<osg::Vec3f>& pts, const osg::Vec3f& planePoint,
+            const osg::Vec3f& n)
+        {
+            std::vector<osg::Vec3f> poly;
+            poly.reserve(pts.size());
+            for (const osg::Vec3f& p : pts)
+            {
+                if (std::abs((p - planePoint) * n) > sHolePlaneEps)
+                    continue;
+                if (!poly.empty() && (poly.back() - p).length2() < sWeld * sWeld * 0.25f)
+                    continue;
+                poly.push_back(p);
+            }
+            if (poly.size() >= 2 && (poly.front() - poly.back()).length2() < sWeld * sWeld * 0.25f)
+                poly.pop_back();
+            return poly;
+        }
+
+        void fillHoleLoop(std::vector<SliceTriangle>& tris, const std::vector<osg::Vec3f>& pts,
+            osg::StateSet* stateSet, int meshId, const osg::Vec4f& color)
+        {
+            if (pts.size() < 3)
+                return;
+            osg::Vec3f n = newellNormal(pts);
+            osg::Vec3f origin(0.f, 0.f, 0.f);
+            for (const osg::Vec3f& p : pts)
+                origin += p;
+            origin /= static_cast<float>(pts.size());
+            const float warp = (n.length2() > 1.0e-8f) ? maxPlaneDist(pts, origin, n) : sHolePlaneEps * 4.f;
+
+            auto tryFill = [&](const std::vector<osg::Vec3f>& poly, osg::Vec3f pn) {
+                if (poly.size() < 3)
+                    return;
+                if (pn.length2() < 1.0e-8f)
+                    pn = newellNormal(poly);
+                if (pn.normalize() < 1.0e-4f)
+                    return;
+                if (existingFaceOccupies(poly, pn, tris))
+                    return;
+                appendEarcutLoop(tris, poly, pn, stateSet, meshId, color);
+            };
+
+            if (warp <= sHolePlaneEps)
+            {
+                tryFill(pts, n);
+                return;
+            }
+
+            // Non-planar hole: split into planar patches (missing top + missing side → two faces
+            // meeting at the crease, not one diagonal through the box).
+            std::set<int64_t> seen;
+            const int count = static_cast<int>(pts.size());
+            for (int i = 0; i < count; ++i)
+            {
+                const osg::Vec3f& a = pts[static_cast<size_t>(i)];
+                const osg::Vec3f& b = pts[static_cast<size_t>((i + 1) % count)];
+                const osg::Vec3f& c = pts[static_cast<size_t>((i + 2) % count)];
+                osg::Vec3f pn = (b - a) ^ (c - a);
+                if (pn.normalize() < 1.0e-4f)
+                    continue;
+                const float d = a * pn;
+                const int64_t key = planeKey(pn, d);
+                if (!seen.insert(key).second)
+                    continue;
+                auto poly = vertsOnPlane(pts, a, pn);
+                // Three verts are often a crease shortcut (top-left-front corner).
+                // Real missing faces of a box have 4+ loop verts on that plane.
+                if (poly.size() < 4)
+                    continue;
+                osg::Vec3f polyN = newellNormal(poly);
+                tryFill(poly, polyN.length2() > 1.0e-8f ? polyN : pn);
+            }
+        }
+
+        void fillOpenHoles(std::vector<SliceTriangle>& tris)
+        {
+            if (tris.empty())
+                return;
+            const MeshTopo topo = buildTopo(tris);
+            const auto loops = boundaryLoops(topo);
+            if (loops.empty())
+                return;
+            osg::ref_ptr<osg::StateSet> stateSet;
+            if (tris.front().mStateSet)
+            {
+                stateSet = static_cast<osg::StateSet*>(
+                    tris.front().mStateSet->clone(osg::CopyOp::SHALLOW_COPY));
+            }
+            else
+                stateSet = new osg::StateSet;
+            stateSet->setMode(GL_CULL_FACE, osg::StateAttribute::OFF | osg::StateAttribute::OVERRIDE);
+            const int meshId = tris.front().mMeshId;
+            const osg::Vec4f color = (tris.front().c[0] + tris.front().c[1] + tris.front().c[2]) / 3.f;
+            for (const auto& loop : loops)
+            {
+                std::vector<osg::Vec3f> pts;
+                pts.reserve(loop.size());
+                for (int id : loop)
+                    pts.push_back(topo.verts[static_cast<size_t>(id)]);
+                fillHoleLoop(tris, pts, stateSet.get(), meshId, color);
+            }
         }
 
         bool onPlane(const osg::Vec3f& p, const osg::Vec3f& planePoint, const osg::Vec3f& planeNormal)
@@ -669,12 +1031,17 @@ namespace MWPhysics
     }
 
     SliceResult sliceMesh(
-        const std::vector<SliceTriangle>& input, const osg::Vec3f& planePoint, const osg::Vec3f& planeNormal)
+        const std::vector<SliceTriangle>& input, const osg::Vec3f& planePoint, const osg::Vec3f& planeNormal,
+        float minDebrisArea, float minRemainderArea)
     {
         SliceResult result;
         osg::Vec3f normal = planeNormal;
         if (normal.normalize() < 1.0e-4f || input.empty())
             return result;
+        if (minDebrisArea < 1.f)
+            minDebrisArea = 1.f;
+        if (minRemainderArea < 1.f)
+            minRemainderArea = 1.f;
 
         auto originalComponents = connectedComponents(input);
         std::vector<SliceTriangle> remainderTris;
@@ -682,16 +1049,19 @@ namespace MWPhysics
 
         for (const auto& component : originalComponents)
         {
+            std::vector<SliceTriangle> closed = component;
+            fillOpenHoles(closed);
+
             std::vector<SliceTriangle> positive;
             std::vector<SliceTriangle> negative;
-            positive.reserve(component.size());
-            negative.reserve(component.size());
-            for (const SliceTriangle& tri : component)
+            positive.reserve(closed.size());
+            negative.reserve(closed.size());
+            for (const SliceTriangle& tri : closed)
                 clipTriangle(tri, planePoint, normal, positive, negative);
 
             const float posArea = pieceArea(positive);
             const float negArea = pieceArea(negative);
-            const bool cut = posArea > sMinDebrisArea && negArea > sMinDebrisArea;
+            const bool cut = posArea > minDebrisArea && negArea > minDebrisArea;
             if (!cut)
             {
                 remainderTris.insert(remainderTris.end(), component.begin(), component.end());
@@ -728,7 +1098,7 @@ namespace MWPhysics
                     continue;
                 }
                 MeshPiece debris = makePiece(std::move(pieces[i]));
-                if (debris.mArea >= sMinDebrisArea && debris.mTriangles.size() >= 4)
+                if (debris.mArea >= minDebrisArea && debris.mTriangles.size() >= 3)
                     result.mDebris.push_back(std::move(debris));
                 else
                     remainderTris.insert(remainderTris.end(), debris.mTriangles.begin(), debris.mTriangles.end());
@@ -736,7 +1106,7 @@ namespace MWPhysics
         }
 
         result.mRemainder = makePiece(std::move(remainderTris));
-        if (result.mRemainder.mArea < sMinRemainderArea)
+        if (result.mRemainder.mArea < minRemainderArea)
             result.mDidCut = false;
 
         auto capPiece = [&](MeshPiece& piece) {
@@ -798,7 +1168,7 @@ namespace MWPhysics
         return created.Get();
     }
 
-    JPH::Ref<JPH::Shape> meshPieceToConvexHull(const MeshPiece& piece)
+    JPH::Ref<JPH::Shape> meshPieceToConvexHull(const MeshPiece& piece, bool centered)
     {
         JPH::Array<JPH::Vec3> points;
         points.reserve(piece.mTriangles.size() * 3);
@@ -806,7 +1176,7 @@ namespace MWPhysics
         {
             for (int i = 0; i < 3; ++i)
             {
-                const osg::Vec3f p = tri.v[i] - piece.mCentroid;
+                const osg::Vec3f p = centered ? (tri.v[i] - piece.mCentroid) : tri.v[i];
                 points.emplace_back(p.x(), p.y(), p.z());
             }
         }

@@ -13,6 +13,9 @@ prebuilt
 /MSVC*
 .vs
 
+## local play data and third-party mods
+**/user-data/mods/
+
 ## doxygen
 Doxygen
 

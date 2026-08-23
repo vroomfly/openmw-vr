@@ -54,11 +54,11 @@ namespace MWPhysics
     void hideOriginalDrawables(osg::Node& root);
 
     SliceResult sliceMesh(const std::vector<SliceTriangle>& input, const osg::Vec3f& planePoint,
-        const osg::Vec3f& planeNormal);
+        const osg::Vec3f& planeNormal, float minDebrisArea = 40.f, float minRemainderArea = 40.f);
 
     osg::ref_ptr<osg::Geode> meshPieceToGeode(const MeshPiece& piece);
     JPH::Ref<JPH::Shape> meshPieceToMeshShape(const MeshPiece& piece);
-    JPH::Ref<JPH::Shape> meshPieceToConvexHull(const MeshPiece& piece);
+    JPH::Ref<JPH::Shape> meshPieceToConvexHull(const MeshPiece& piece, bool centered = true);
 }
 
 #endif

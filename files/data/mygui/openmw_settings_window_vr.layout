@@ -1,8 +1,8 @@
 ﻿<?xml version="1.0" encoding="UTF-8"?>
 <MyGUI type="Layout" version="3.2.0">
-    <Widget type="Window" skin="MW_Window" position="0 0 400 485" layer="Settings" name="_Main">
-        <Property key="MinSize" value="640 490"/>
-        <Widget type="TabControl" skin="TabControl" position="8 8 368 405" align="Stretch" name="SettingsTab">
+    <Widget type="Window" skin="MW_Window" position="0 0 400 620" layer="Settings" name="_Main">
+        <Property key="MinSize" value="640 660"/>
+        <Widget type="TabControl" skin="TabControl" position="8 8 368 535" align="Stretch" name="SettingsTab">
             <Property key="ButtonAutoWidth" value="true"/>
             <Widget type="TabItem">
                 <Property key="Caption" value=" #{OMWEngine:Preferences} "/>
@@ -811,10 +811,111 @@
                         <Property key="Caption" value="Complex inventory colliders"/>
                     </Widget>
                 </Widget>
-                <Widget type="TextBox" skin="SandText" position="14 124 500 48" align="Left Top">
-                    <Property key="Caption" value="Reload the cell after changing collider options. Complex inventory colliders use mesh hulls; off uses boxes."/>
-                    <Property key="TextAlign" value="Left Top"/>
-                    <Property key="WordWrap" value="true"/>
+                <Widget type="HBox" skin="" position="14 118 500 24">
+                    <Widget type="AutoSizedButton" skin="MW_Button" position="0 0 24 24" align="Left Top">
+                        <UserString key="SettingCategory" value="Physics"/>
+                        <UserString key="SettingName" value="sword slice"/>
+                        <UserString key="SettingType" value="CheckButton"/>
+                    </Widget>
+                    <Widget type="AutoSizedTextBox" skin="SandText" position="28 4 400 16" align="Left Top">
+                        <Property key="Caption" value="Enable sword slice"/>
+                    </Widget>
+                </Widget>
+                <Widget type="HBox" skin="" position="14 142 500 24">
+                    <Widget type="AutoSizedButton" skin="MW_Button" position="0 0 24 24" align="Left Top">
+                        <UserString key="SettingCategory" value="Physics"/>
+                        <UserString key="SettingName" value="sword slice furniture"/>
+                        <UserString key="SettingType" value="CheckButton"/>
+                    </Widget>
+                    <Widget type="AutoSizedTextBox" skin="SandText" position="28 4 400 16" align="Left Top">
+                        <Property key="Caption" value="Slice furniture"/>
+                    </Widget>
+                </Widget>
+                <Widget type="HBox" skin="" position="14 166 500 24">
+                    <Widget type="AutoSizedButton" skin="MW_Button" position="0 0 24 24" align="Left Top">
+                        <UserString key="SettingCategory" value="Physics"/>
+                        <UserString key="SettingName" value="sword slice items"/>
+                        <UserString key="SettingType" value="CheckButton"/>
+                    </Widget>
+                    <Widget type="AutoSizedTextBox" skin="SandText" position="28 4 400 16" align="Left Top">
+                        <Property key="Caption" value="Slice items"/>
+                    </Widget>
+                </Widget>
+                <Widget type="HBox" skin="" position="14 190 500 24">
+                    <Widget type="AutoSizedButton" skin="MW_Button" position="0 0 24 24" align="Left Top">
+                        <UserString key="SettingCategory" value="Physics"/>
+                        <UserString key="SettingName" value="sword slice activators"/>
+                        <UserString key="SettingType" value="CheckButton"/>
+                    </Widget>
+                    <Widget type="AutoSizedTextBox" skin="SandText" position="28 4 400 16" align="Left Top">
+                        <Property key="Caption" value="Slice activators"/>
+                    </Widget>
+                </Widget>
+                <Widget type="HBox" skin="" position="14 214 500 24">
+                    <Widget type="AutoSizedButton" skin="MW_Button" position="0 0 24 24" align="Left Top">
+                        <UserString key="SettingCategory" value="Physics"/>
+                        <UserString key="SettingName" value="sword slice containers"/>
+                        <UserString key="SettingType" value="CheckButton"/>
+                    </Widget>
+                    <Widget type="AutoSizedTextBox" skin="SandText" position="28 4 400 16" align="Left Top">
+                        <Property key="Caption" value="Slice containers"/>
+                    </Widget>
+                </Widget>
+                <Widget type="HBox" skin="" position="14 238 500 24">
+                    <Widget type="AutoSizedButton" skin="MW_Button" position="0 0 24 24" align="Left Top">
+                        <UserString key="SettingCategory" value="Physics"/>
+                        <UserString key="SettingName" value="sword slice doors"/>
+                        <UserString key="SettingType" value="CheckButton"/>
+                    </Widget>
+                    <Widget type="AutoSizedTextBox" skin="SandText" position="28 4 400 16" align="Left Top">
+                        <Property key="Caption" value="Slice doors"/>
+                    </Widget>
+                </Widget>
+                <Widget type="Widget" position="14 268 352 54" align="Left Top HStretch">
+                    <Widget type="TextBox" skin="NormalText" position="0 0 352 16" align="Left Top">
+                        <Property key="Caption" value="Sword slice range"/>
+                    </Widget>
+                    <Widget type="ScrollBar" skin="MW_HScroll" position="0 20 352 14" align="Left Top HStretch">
+                        <Property key="Range" value="10000"/>
+                        <Property key="Page" value="300"/>
+                        <UserString key="SettingType" value="Slider"/>
+                        <UserString key="SettingCategory" value="Physics"/>
+                        <UserString key="SettingName" value="sword slice range"/>
+                        <UserString key="SettingValueType" value="Float"/>
+                        <UserString key="SettingMin" value="0"/>
+                        <UserString key="SettingMax" value="50000"/>
+                    </Widget>
+                    <Widget type="TextBox" skin="SandText" position="0 38 352 16" align="Left Top">
+                        <Property key="Caption" value="Blade"/>
+                        <Property key="TextAlign" value="Left"/>
+                    </Widget>
+                    <Widget type="TextBox" skin="SandText" position="0 38 352 16" align="Right Top">
+                        <Property key="Caption" value="City"/>
+                        <Property key="TextAlign" value="Right"/>
+                    </Widget>
+                </Widget>
+                <Widget type="Widget" position="14 326 352 54" align="Left Top HStretch">
+                    <Widget type="TextBox" skin="NormalText" position="0 0 352 16" align="Left Top">
+                        <Property key="Caption" value="Max slice size"/>
+                    </Widget>
+                    <Widget type="ScrollBar" skin="MW_HScroll" position="0 20 352 14" align="Left Top HStretch">
+                        <Property key="Range" value="10000"/>
+                        <Property key="Page" value="300"/>
+                        <UserString key="SettingType" value="Slider"/>
+                        <UserString key="SettingCategory" value="Physics"/>
+                        <UserString key="SettingName" value="sword slice max object size"/>
+                        <UserString key="SettingValueType" value="Float"/>
+                        <UserString key="SettingMin" value="0"/>
+                        <UserString key="SettingMax" value="100000"/>
+                    </Widget>
+                    <Widget type="TextBox" skin="SandText" position="0 38 352 16" align="Left Top">
+                        <Property key="Caption" value="Furniture"/>
+                        <Property key="TextAlign" value="Left"/>
+                    </Widget>
+                    <Widget type="TextBox" skin="SandText" position="0 38 352 16" align="Right Top">
+                        <Property key="Caption" value="Buildings"/>
+                        <Property key="TextAlign" value="Right"/>
+                    </Widget>
                 </Widget>
             </Widget>
 

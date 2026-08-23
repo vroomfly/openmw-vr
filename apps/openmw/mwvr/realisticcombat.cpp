@@ -14,10 +14,10 @@
 #include "../mwworld/esmstore.hpp"
 
 #include <components/debug/debuglog.hpp>
-#include <components/esm3/loadstat.hpp>
 #include <components/esm3/loadweap.hpp>
 #include <components/esm3/loadsoun.hpp>
 #include <components/settings/settings.hpp>
+#include <components/settings/values.hpp>
 #include <components/vr/trackingmanager.hpp>
 #include <components/xr/session.hpp>
 
@@ -392,7 +392,8 @@ namespace MWVR
             }
 
             const int weaponType = MWBase::Environment::get().getWorld()->getActiveWeaponType();
-            if (isSlicingWeapon(weaponType) && mSwingType != ESM::Weapon::AT_Thrust && mSweepTip.size() >= 2)
+            if (Settings::physics().mSwordSlice && isSlicingWeapon(weaponType) && mSwingType != ESM::Weapon::AT_Thrust
+                && mSweepTip.size() >= 2)
             {
                 const osg::Vec3f blade = mSweepTip.back() - mSweepHilt.back();
                 osg::Vec3f swing = mSweepTip.back() - mSweepTip.front();
@@ -411,7 +412,7 @@ namespace MWVR
                     const auto hits = world->getVRMeleeSliceHits(mPtr, mSweepHilt, mSweepTip);
                     for (const auto& hit : hits)
                     {
-                        if (hit.first.isEmpty() || hit.first.getType() != ESM::Static::sRecordId)
+                        if (hit.first.isEmpty())
                             continue;
                         if (mSlicedThisSwing.count(hit.first.mRef))
                             continue;

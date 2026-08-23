@@ -56,8 +56,12 @@
 #include <Jolt/RegisterTypes.h>
 
 #include <components/debug/debuglog.hpp>
+#include <components/esm3/loadacti.hpp>
+#include <components/esm3/loadcont.hpp>
+#include <components/esm3/loaddoor.hpp>
 #include <components/esm3/loadgmst.hpp>
 #include <components/esm3/loadmgef.hpp>
+#include <components/esm3/loadstat.hpp>
 #include <components/misc/constants.hpp>
 #include <components/misc/convert.hpp>
 #include <components/physicshelpers/collisionobject.hpp>
@@ -145,6 +149,24 @@ namespace
     };
 
     AlwaysCollideSimShapeFilter sSimShapeFilter;
+
+    bool canSwordSliceObject(const MWWorld::ConstPtr& ptr)
+    {
+        if (ptr.isEmpty() || !Settings::physics().mSwordSlice)
+            return false;
+        if (ptr.getClass().isItem(ptr))
+            return Settings::physics().mSwordSliceItems;
+        const int type = ptr.getType();
+        if (type == ESM::Static::sRecordId)
+            return Settings::physics().mSwordSliceFurniture;
+        if (type == ESM::Activator::sRecordId)
+            return Settings::physics().mSwordSliceActivators;
+        if (type == ESM::Container::sRecordId)
+            return Settings::physics().mSwordSliceContainers;
+        if (type == ESM::Door::sRecordId)
+            return Settings::physics().mSwordSliceDoors;
+        return false;
+    }
 
     void simCollideBodyVsBody(const JPH::Body& inBody1, const JPH::Body& inBody2,
         JPH::Mat44Arg inCenterOfMassTransform1, JPH::Mat44Arg inCenterOfMassTransform2,
@@ -570,10 +592,10 @@ namespace MWPhysics
         const MWWorld::ConstPtr& actor, const std::vector<osg::Vec3f>& hilts, const std::vector<osg::Vec3f>& tips) const
     {
         std::vector<std::pair<MWWorld::Ptr, osg::Vec3f>> hits;
-        if (hilts.empty() || hilts.size() != tips.size())
+        if (!Settings::physics().mSwordSlice || hilts.empty() || hilts.size() != tips.size())
             return hits;
 
-        const int hitmask = Layers::WORLD | Layers::ITEM_MESH;
+        const int hitmask = Layers::WORLD | Layers::ITEM_MESH | Layers::DYNAMIC_WORLD;
         const int queryObjectMask = getQueryObjectMask(hitmask, 0xff);
         if (queryObjectMask == 0)
             return hits;
@@ -608,7 +630,7 @@ namespace MWPhysics
                 if (!holder)
                     continue;
                 MWWorld::Ptr ptr = holder->getPtr();
-                if (ptr.isEmpty())
+                if (!canSwordSliceObject(ptr))
                     continue;
                 const osg::Vec3f point = Misc::Convert::toOsg(ray.GetPointOnRay(hit.mFraction));
                 unique.emplace(ptr.mRef, std::make_pair(ptr, point));
@@ -622,6 +644,59 @@ namespace MWPhysics
             {
                 castSegment(tips[i - 1], tips[i]);
                 castSegment(hilts[i - 1], hilts[i]);
+            }
+        }
+
+        const float range = Settings::physics().mSwordSliceRange;
+        if (range > 0.f && hilts.size() >= 2)
+        {
+            osg::Vec3f blade = tips.back() - hilts.back();
+            osg::Vec3f swing = tips.back() - tips.front();
+            if (swing.length2() < 25.f)
+                swing = hilts.back() - hilts.front();
+            osg::Vec3f planeNormal = swing ^ blade;
+            if (planeNormal.normalize() < 1.0e-4f)
+                planeNormal = blade ^ osg::Vec3f(0.f, 0.f, 1.f);
+            if (planeNormal.normalize() >= 1.0e-4f)
+            {
+                const osg::Vec3f planePoint = hilts.back();
+                const osg::Vec3f playerPos = actor.getRefData().getPosition().asVec3();
+                const float range2 = range * range;
+                const JPH::Vec3 planeN = Misc::Convert::toJolt<JPH::Vec3>(planeNormal);
+                const JPH::Vec3 planeP = Misc::Convert::toJolt<JPH::Vec3>(planePoint);
+
+                for (const auto& [ref, object] : mObjects)
+                {
+                    if (!object || unique.find(ref) != unique.end())
+                        continue;
+                    MWWorld::Ptr ptr = object->getPtr();
+                    if (!canSwordSliceObject(ptr) || object->isAnimated())
+                        continue;
+
+                    JPH::BodyLockRead lock(mPhysicsSystem.GetBodyLockInterface(), object->getPhysicsBody());
+                    if (!lock.Succeeded())
+                        continue;
+                    const JPH::AABox box = lock.GetBody().GetWorldSpaceBounds();
+                    const JPH::Vec3 playerJ = Misc::Convert::toJolt<JPH::Vec3>(playerPos);
+                    const JPH::Vec3 closest(std::clamp(playerJ.GetX(), box.mMin.GetX(), box.mMax.GetX()),
+                        std::clamp(playerJ.GetY(), box.mMin.GetY(), box.mMax.GetY()),
+                        std::clamp(playerJ.GetZ(), box.mMin.GetZ(), box.mMax.GetZ()));
+                    if ((closest - playerJ).LengthSq() > range2)
+                        continue;
+
+                    const JPH::Vec3 center = (box.mMin + box.mMax) * 0.5f;
+                    const JPH::Vec3 extent = (box.mMax - box.mMin) * 0.5f;
+                    const float planeDist = (center - planeP).Dot(planeN);
+                    const float projected = extent.Abs().Dot(planeN.Abs());
+                    if (std::abs(planeDist) > projected)
+                        continue;
+
+                    JPH::Vec3 onPlane = center - planeN * planeDist;
+                    onPlane.SetX(std::clamp(onPlane.GetX(), box.mMin.GetX(), box.mMax.GetX()));
+                    onPlane.SetY(std::clamp(onPlane.GetY(), box.mMin.GetY(), box.mMax.GetY()));
+                    onPlane.SetZ(std::clamp(onPlane.GetZ(), box.mMin.GetZ(), box.mMax.GetZ()));
+                    unique.emplace(ref, std::make_pair(ptr, Misc::Convert::toOsg(onPlane)));
+                }
             }
         }
 
@@ -1072,11 +1147,11 @@ namespace MWPhysics
     bool PhysicsSystem::sliceWorldObject(const MWWorld::Ptr& object, const osg::Vec3f& planePoint,
         const osg::Vec3f& planeNormal, const osg::Vec3f& impulse)
     {
-        if (object.isEmpty() || !mTaskScheduler)
+        if (object.isEmpty() || !mTaskScheduler || !canSwordSliceObject(object))
             return false;
 
         Object* physObject = getObject(object);
-        if (!physObject || physObject->isDynamic() || physObject->isAnimated())
+        if (!physObject || physObject->isAnimated())
             return false;
 
         osg::Node* baseNode = object.getRefData().getBaseNode();
@@ -1090,7 +1165,8 @@ namespace MWPhysics
         const osg::Matrixd worldToLocal = osg::Matrixd::inverse(localToWorld);
 
         std::vector<SliceTriangle> triangles = collectLocalTriangles(*baseNode);
-        if (triangles.size() < 4)
+        const bool sliceItem = object.getClass().isItem(object) || physObject->isDynamic();
+        if (triangles.size() < (sliceItem ? 1u : 4u))
             return false;
 
         osg::Vec3f minP(std::numeric_limits<float>::max(), std::numeric_limits<float>::max(),
@@ -1108,7 +1184,8 @@ namespace MWPhysics
                 maxP.z() = std::max(maxP.z(), tri.v[i].z());
             }
         }
-        if ((maxP - minP).length() > 400.f)
+        const float maxObjectSize = Settings::physics().mSwordSliceMaxObjectSize;
+        if (maxObjectSize > 0.f && (maxP - minP).length() > maxObjectSize)
             return false;
 
         const osg::Vec3f localPoint = planePoint * worldToLocal;
@@ -1116,8 +1193,9 @@ namespace MWPhysics
         if (localNormal.normalize() < 1.0e-4f)
             return false;
 
-        SliceResult sliced = sliceMesh(triangles, localPoint, localNormal);
-        if (!sliced.mDidCut || sliced.mRemainder.mTriangles.size() < 4)
+        const float minArea = sliceItem ? 2.f : 40.f;
+        SliceResult sliced = sliceMesh(triangles, localPoint, localNormal, minArea, minArea);
+        if (!sliced.mDidCut || sliced.mRemainder.mTriangles.size() < (sliceItem ? 1u : 4u))
         {
             Log(Debug::Verbose) << "Slice skipped for '" << object.getCellRef().getRefId()
                                 << "' cut=" << sliced.mDidCut
@@ -1136,7 +1214,12 @@ namespace MWPhysics
         if (mResourceSystem)
             mResourceSystem->getSceneManager()->recreateShaders(remainderGeode);
 
-        if (JPH::Ref<JPH::Shape> remainderShape = meshPieceToMeshShape(sliced.mRemainder))
+        if (physObject->isDynamic())
+        {
+            if (JPH::Ref<JPH::Shape> remainderHull = meshPieceToConvexHull(sliced.mRemainder, false))
+                physObject->replaceSlicedCollisionShape(remainderHull);
+        }
+        else if (JPH::Ref<JPH::Shape> remainderShape = meshPieceToMeshShape(sliced.mRemainder))
             physObject->replaceSlicedCollisionShape(remainderShape);
 
         const osg::Quat worldRot = localToWorld.getRotate();

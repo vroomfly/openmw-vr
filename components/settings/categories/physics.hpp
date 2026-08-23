@@ -24,6 +24,15 @@ namespace Settings
         SettingValue<bool> mItemPhysics{ mIndex, "Physics", "item physics" };
         SettingValue<bool> mComplexFurnitureColliders{ mIndex, "Physics", "complex furniture colliders" };
         SettingValue<bool> mComplexItemColliders{ mIndex, "Physics", "complex item colliders" };
+        SettingValue<bool> mSwordSlice{ mIndex, "Physics", "sword slice" };
+        SettingValue<bool> mSwordSliceFurniture{ mIndex, "Physics", "sword slice furniture" };
+        SettingValue<bool> mSwordSliceItems{ mIndex, "Physics", "sword slice items" };
+        SettingValue<bool> mSwordSliceActivators{ mIndex, "Physics", "sword slice activators" };
+        SettingValue<bool> mSwordSliceContainers{ mIndex, "Physics", "sword slice containers" };
+        SettingValue<bool> mSwordSliceDoors{ mIndex, "Physics", "sword slice doors" };
+        SettingValue<float> mSwordSliceRange{ mIndex, "Physics", "sword slice range", makeMaxSanitizerFloat(0) };
+        SettingValue<float> mSwordSliceMaxObjectSize{ mIndex, "Physics", "sword slice max object size",
+            makeMaxSanitizerFloat(0) };
     };
 }
 

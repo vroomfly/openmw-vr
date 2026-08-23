@@ -409,7 +409,9 @@ namespace MWPhysics
         }
 
         mBasePhysicsShape = shape;
-        bodyInterface.SetShape(getPhysicsBody(), finalShape, false, JPH::EActivation::DontActivate);
+        const JPH::EActivation activation
+            = mDynamic ? JPH::EActivation::Activate : JPH::EActivation::DontActivate;
+        bodyInterface.SetShape(getPhysicsBody(), finalShape, mDynamic, activation);
     }
 
     void Object::applySimulationTransform(const osg::Vec3f& position, const osg::Quat& rotation)
