@@ -78,6 +78,10 @@ namespace MWBase
         virtual void physicsCollision(const MWWorld::Ptr& object, const MWWorld::Ptr& other,
             const osg::Vec3f& position, const osg::Vec3f& normal, float speed, bool hitWater)
             = 0;
+        /// Sword/axe mesh slice. `other` is the actor who swung (usually the player).
+        virtual void physicsSlice(const MWWorld::Ptr& object, const MWWorld::Ptr& other, const osg::Vec3f& position,
+            const osg::Vec3f& normal, float speed)
+            = 0;
         virtual void useItem(const MWWorld::Ptr& object, const MWWorld::Ptr& actor, bool force) = 0;
         virtual void animationTextKey(const MWWorld::Ptr& actor, const std::string& key) = 0;
         virtual void playAnimation(const MWWorld::Ptr& object, const std::string& groupname,

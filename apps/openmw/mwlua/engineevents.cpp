@@ -146,6 +146,19 @@ namespace MWLua
                 scripts->onPhysicsCollision(other, event.mPosition, event.mNormal, event.mSpeed, event.mHitWater);
         }
 
+        void operator()(const OnPhysicsSlice& event) const
+        {
+            MWWorld::Ptr obj = getPtr(event.mObject);
+            if (obj.isEmpty())
+                return;
+            MWWorld::Ptr other;
+            if (event.mHasOther)
+                other = getPtr(event.mOther);
+            mGlobalScripts.onPhysicsSlice(GObject(obj), other, event.mPosition, event.mNormal, event.mSpeed);
+            if (auto* scripts = getLocalScripts(obj))
+                scripts->onPhysicsSlice(other, event.mPosition, event.mNormal, event.mSpeed);
+        }
+
     private:
         MWWorld::Ptr getPtr(ESM::RefNum id) const
         {

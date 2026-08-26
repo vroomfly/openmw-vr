@@ -103,6 +103,20 @@ namespace MWLua
             event.mHitWater = hitWater;
             mEngineEvents.addToQueue(event);
         }
+        void physicsSlice(const MWWorld::Ptr& object, const MWWorld::Ptr& other, const osg::Vec3f& position,
+            const osg::Vec3f& normal, float speed) override
+        {
+            if (object.isEmpty() || !getId(object).isSet())
+                return;
+            EngineEvents::OnPhysicsSlice event;
+            event.mObject = getId(object);
+            event.mHasOther = !other.isEmpty() && getId(other).isSet();
+            event.mOther = event.mHasOther ? getId(other) : ESM::RefNum{};
+            event.mPosition = position;
+            event.mNormal = normal;
+            event.mSpeed = speed;
+            mEngineEvents.addToQueue(event);
+        }
         void useItem(const MWWorld::Ptr& object, const MWWorld::Ptr& actor, bool force) override;
         void animationTextKey(const MWWorld::Ptr& actor, const std::string& key) override;
         void playAnimation(const MWWorld::Ptr& actor, const std::string& groupname,

@@ -20,6 +20,7 @@
 #include <osg/Geometry>
 #include <osg/NodeVisitor>
 #include <osg/PrimitiveSet>
+#include <osg/StateAttribute>
 #include <osg/StateSet>
 #include <osg/Transform>
 #include <osg/TriangleIndexFunctor>
@@ -42,6 +43,30 @@ namespace MWPhysics
         float triangleArea(const SliceTriangle& tri)
         {
             return ((tri.v[1] - tri.v[0]) ^ (tri.v[2] - tri.v[0])).length() * 0.5f;
+        }
+
+        // World-space UV density of existing faces so cut caps match the sides instead of
+        // a fixed 0.02/unit tile (which over-repeats on buildings).
+        float averageUvPerWorld(const std::vector<SliceTriangle>& tris)
+        {
+            double sum = 0.0;
+            double weight = 0.0;
+            for (const SliceTriangle& tri : tris)
+            {
+                for (int e = 0; e < 3; ++e)
+                {
+                    const osg::Vec3f edge = tri.v[(e + 1) % 3] - tri.v[e];
+                    const float world = edge.length();
+                    const float uv = (tri.uv[(e + 1) % 3] - tri.uv[e]).length();
+                    if (world <= 1.0e-3f || uv <= 1.0e-6f)
+                        continue;
+                    sum += static_cast<double>(uv);
+                    weight += static_cast<double>(world);
+                }
+            }
+            if (weight <= 1.0e-4)
+                return 0.02f;
+            return std::clamp(static_cast<float>(sum / weight), 0.0005f, 0.08f);
         }
 
         osg::Vec3f pieceCentroid(const std::vector<SliceTriangle>& tris)
@@ -67,6 +92,54 @@ namespace MWPhysics
             for (const SliceTriangle& tri : tris)
                 area += triangleArea(tri);
             return area;
+        }
+
+        bool isPlanar(const std::vector<SliceTriangle>& tris)
+        {
+            if (tris.empty())
+                return false;
+            osg::Vec3f n(0.f, 0.f, 0.f);
+            osg::Vec3f origin = tris.front().v[0];
+            for (const SliceTriangle& tri : tris)
+            {
+                osg::Vec3f face = (tri.v[1] - tri.v[0]) ^ (tri.v[2] - tri.v[0]);
+                if (face.normalize() >= 1.0e-4f)
+                {
+                    if (n.length2() < 1.0e-8f)
+                        n = face;
+                    else if (n * face < 0.f)
+                        face = -face;
+                    n += face;
+                }
+            }
+            if (n.normalize() < 1.0e-4f)
+                return true;
+            for (const SliceTriangle& tri : tris)
+            {
+                for (int i = 0; i < 3; ++i)
+                {
+                    if (std::abs((tri.v[i] - origin) * n) > sHolePlaneEps)
+                        return false;
+                }
+            }
+            return true;
+        }
+
+        void addOppositeFaces(std::vector<SliceTriangle>& tris)
+        {
+            const size_t count = tris.size();
+            tris.reserve(count * 2);
+            for (size_t i = 0; i < count; ++i)
+            {
+                SliceTriangle back = tris[i];
+                std::swap(back.v[1], back.v[2]);
+                std::swap(back.n[1], back.n[2]);
+                std::swap(back.uv[1], back.uv[2]);
+                std::swap(back.c[1], back.c[2]);
+                for (int k = 0; k < 3; ++k)
+                    back.n[k] = -back.n[k];
+                tris.push_back(back);
+            }
         }
 
         struct CollectTriangleIndices
@@ -655,7 +728,8 @@ namespace MWPhysics
         }
 
         void appendEarcutLoop(std::vector<SliceTriangle>& out, const std::vector<osg::Vec3f>& pts,
-            const osg::Vec3f& loopNormal, osg::StateSet* stateSet, int meshId, const osg::Vec4f& color)
+            const osg::Vec3f& loopNormal, osg::StateSet* stateSet, int meshId, const osg::Vec4f& color,
+            float uvPerWorld)
         {
             if (pts.size() < 3 || loopNormal.length2() < 1.0e-8f)
                 return;
@@ -665,6 +739,10 @@ namespace MWPhysics
             osg::Vec3f tangent;
             osg::Vec3f bitangent;
             makePlaneBasis(n, tangent, bitangent);
+            osg::Vec3f origin(0.f, 0.f, 0.f);
+            for (const osg::Vec3f& p : pts)
+                origin += p;
+            origin /= static_cast<float>(pts.size());
             using Point = std::array<float, 2>;
             std::vector<Point> ring;
             ring.reserve(pts.size());
@@ -674,7 +752,8 @@ namespace MWPhysics
             polygon.push_back(std::move(ring));
             const std::vector<uint32_t> indices = mapbox::earcut<uint32_t>(polygon);
             auto uvOf = [&](const osg::Vec3f& p) {
-                return osg::Vec2f((p * tangent) * 0.02f, (p * bitangent) * 0.02f);
+                const osg::Vec3f d = p - origin;
+                return osg::Vec2f((d * tangent) * uvPerWorld, (d * bitangent) * uvPerWorld);
             };
             for (size_t i = 0; i + 2 < indices.size(); i += 3)
             {
@@ -736,7 +815,7 @@ namespace MWPhysics
                     return;
                 if (existingFaceOccupies(poly, pn, tris))
                     return;
-                appendEarcutLoop(tris, poly, pn, stateSet, meshId, color);
+                appendEarcutLoop(tris, poly, pn, stateSet, meshId, color, averageUvPerWorld(tris));
             };
 
             if (warp <= sHolePlaneEps)
@@ -773,7 +852,7 @@ namespace MWPhysics
 
         void fillOpenHoles(std::vector<SliceTriangle>& tris)
         {
-            if (tris.empty())
+            if (tris.empty() || isPlanar(tris))
                 return;
             const MeshTopo topo = buildTopo(tris);
             const auto loops = boundaryLoops(topo);
@@ -817,6 +896,7 @@ namespace MWPhysics
                 tangent = capNormal ^ osg::Vec3f(0.f, 1.f, 0.f);
             tangent.normalize();
             const osg::Vec3f bitangent = capNormal ^ tangent;
+            const float uvPerWorld = averageUvPerWorld(tris);
 
             osg::ref_ptr<osg::StateSet> stateSet;
             if (tris.front().mStateSet)
@@ -919,7 +999,7 @@ namespace MWPhysics
                     cap.n[0] = cap.n[1] = cap.n[2] = capNormal;
                     auto uvOf = [&](const osg::Vec3f& p) {
                         const osg::Vec3f d = p - planePoint;
-                        return osg::Vec2f((d * tangent) * 0.02f, (d * bitangent) * 0.02f);
+                        return osg::Vec2f((d * tangent) * uvPerWorld, (d * bitangent) * uvPerWorld);
                     };
                     cap.uv[0] = uvOf(cap.v[0]);
                     cap.uv[1] = uvOf(cap.v[1]);
@@ -1236,10 +1316,15 @@ namespace MWPhysics
     {
         osg::ref_ptr<osg::Geode> geode = new osg::Geode;
         geode->setName("slice-remainder");
-        geode->getOrCreateStateSet()->setMode(GL_CULL_FACE, osg::StateAttribute::OFF);
+        geode->getOrCreateStateSet()->setMode(
+            GL_CULL_FACE, osg::StateAttribute::OFF | osg::StateAttribute::OVERRIDE);
+
+        std::vector<SliceTriangle> visual = piece.mTriangles;
+        if (isPlanar(visual))
+            addOppositeFaces(visual);
 
         std::map<osg::StateSet*, std::vector<SliceTriangle>> groups;
-        for (const SliceTriangle& tri : piece.mTriangles)
+        for (const SliceTriangle& tri : visual)
             groups[tri.mStateSet.get()].push_back(tri);
 
         for (auto& [_, tris] : groups)

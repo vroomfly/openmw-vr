@@ -144,6 +144,20 @@ local function playMaterial(object, material, volume, pitch)
     return playId(object, vanillaByMaterial[material] or 'Body Fall Small', volume, pitch)
 end
 
+local function playCutMaterial(object, material, volume, pitch)
+    material = string.lower(material or 'dirt')
+    if playFile(object, pick(materialSounds[material .. '_cut']), volume, pitch) then
+        return true
+    end
+    if playFile(object, pick(materialSounds[material .. '_slice']), volume, pitch) then
+        return true
+    end
+    if playFile(object, pick(materialSounds[material .. '_crash']), volume, pitch) then
+        return true
+    end
+    return playMaterial(object, material, volume, pitch)
+end
+
 local function modelBaseName(object)
     local rec = object.type and object.type.record and object.type.record(object)
     local model = rec and rec.model or ''
@@ -236,8 +250,30 @@ local function onPhysicsCollision(data)
     object:remove()
 end
 
+local function onPhysicsSlice(data)
+    local object = data.object
+    if not object or not object:isValid() or object.count == 0 then
+        return
+    end
+
+    local now = core.getRealTime()
+    local last = lastSoundAt[object.id]
+    if last and now - last < soundCooldown then
+        return
+    end
+    lastSoundAt[object.id] = now
+
+    local speedMeters = data.speedMeters or ((data.speed or 0) / unitsPerMeter)
+    local volume = math.max(0.45, volumeForSpeed(speedMeters) + 0.25)
+    local pitch = 0.95 + math.random() * 0.15
+
+    local objMat = guessMaterial(object)
+    playCutMaterial(object, objMat, volume, pitch)
+end
+
 return {
     engineHandlers = {
         onPhysicsCollision = onPhysicsCollision,
+        onPhysicsSlice = onPhysicsSlice,
     },
 }

@@ -381,6 +381,32 @@ namespace MWVR
             playSwish();
             transition(SwingState_Swing, true);
 
+            if (Settings::physics().mSwordSlice && Settings::physics().mSwordSliceDelay > 1.0e-3f)
+            {
+                auto world = MWBase::Environment::get().getWorld();
+                const int weaponType = world->getActiveWeaponType();
+                if (isSlicingWeapon(weaponType) && mSwingType != ESM::Weapon::AT_Thrust && mSweepTip.size() >= 2)
+                {
+                    const osg::Vec3f blade = mSweepTip.back() - mSweepHilt.back();
+                    osg::Vec3f swing = mSweepTip.back() - mSweepTip.front();
+                    if (swing.length2() < 25.f)
+                        swing = mSweepHilt.back() - mSweepHilt.front();
+                    osg::Vec3f planeNormal = swing ^ blade;
+                    if (planeNormal.normalize() < 1.0e-4f)
+                        planeNormal = blade ^ osg::Vec3f(0.f, 0.f, 1.f);
+                    if (planeNormal.normalize() >= 1.0e-4f)
+                    {
+                        osg::Vec3f swingDir = swing;
+                        if (swingDir.normalize() < 1.0e-4f)
+                            swingDir = planeNormal;
+                        const float strength = std::min(1.f, (mVelocity - mMinVelocity) / mMaxVelocity);
+                        const osg::Vec3f impulse = swingDir * (80.f * std::max(0.25f, strength));
+                        world->getVRMeleeSliceHits(mPtr, mSweepHilt, mSweepTip);
+                        world->sliceWorldObject(MWWorld::Ptr(), mSweepHilt.back(), planeNormal, impulse);
+                    }
+                }
+            }
+
             // As a special case, update the new state immediately to allow
             // same-frame impacts.
             update_swingState();
@@ -411,6 +437,8 @@ namespace MWVR
             const int weaponType = world->getActiveWeaponType();
             if (!Settings::physics().mSwordSlice || !isSlicingWeapon(weaponType)
                 || mSwingType == ESM::Weapon::AT_Thrust || mSweepTip.size() < 2)
+                return;
+            if (Settings::physics().mSwordSliceDelay > 1.0e-3f)
                 return;
 
             const osg::Vec3f blade = mSweepTip.back() - mSweepHilt.back();

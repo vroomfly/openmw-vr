@@ -3932,6 +3932,7 @@ namespace MWWorld
     std::vector<std::pair<MWWorld::Ptr, osg::Vec3f>> World::getVRMeleeSliceHits(const MWWorld::Ptr& actor,
         const std::vector<osg::Vec3f>& hilts, const std::vector<osg::Vec3f>& tips)
     {
+        mPhysics->rememberSliceSweep(hilts, tips);
         mPhysics->sliceHitDebris(actor, hilts, tips);
         return mPhysics->collectSliceHits(actor, hilts, tips);
     }

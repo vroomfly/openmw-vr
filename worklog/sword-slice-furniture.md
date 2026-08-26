@@ -47,7 +47,9 @@ Debris is **not** an ESM `Ptr` and **not saved**. Reloading the cell restores th
 
 Sword slice range `0` uses the current blade length from hilt to tip, so the minimum setting is a sword-sized slash rather than an infinite plane. Max object size `0` is 400 (furniture). A slow wiggle does not cut because combat never enters Swing (`canSwing()` + 0.25 m launch travel).
 
-**Slice delay** (`sword slice delay`, 0–5 s, default 0): the first successful swing starts a timer. Later swings during that window are stored (world plane + object or debris body). When the timer from the first cut expires, every stored plane is applied at once (`sliceMeshPlanes`), so five quick slashes burst together and the pieces fly apart. 0 is the old immediate cut.
+**Slice delay** (`sword slice delay`, 0–5 s, default 0): when the game registers a swing, that swing’s cut plane is stored (position and blade sweep). Hits are not stored. The first queued plane starts the timer. When it expires, each plane is replayed in order with the existing slice logic against whatever is in the world after the previous plane. A swing that hit nothing still queues its plane. 0 is the old immediate cut.
+
+A successful cut fires Lua `onPhysicsSlice` (same builtin impact script as bounce sounds).
 
 ## Files
 
@@ -66,5 +68,8 @@ Sword slice range `0` uses the current blade length from hilt to tip, so the min
 - Interiors have no heightmap, so leftover selection falls back to largest piece (no stump heuristic).
 - Separate NiTriShapes that do not weld (gap > 1.5) are already separate components; cutting one board will not knock off a neighboring unwelded board unless the plane splits that board.
 - Furniture slices stay in Swing so one slash can cut several objects. Actor hits still end the swing (Impact).
-- Slice delay is global from the first queued cut. 0 is immediate. Queued planes dice the original mesh together at flush; at most 32 cuts.
+- Slice delay is global from the first queued swing. 0 is immediate. Each registered swing stores one plane; when the timer expires those planes run one after another with the same live slice rules. At most 32 planes.
+- Hole-fill is skipped on flat sheets (signs, boards). Those pieces get a back-face copy so the plane is visible from both sides.
+- `world.hpp` changes are expensive to compile.
+- Cut-face UVs used a fixed 0.02 per world unit, which tiled a building wall many times. Caps now copy UV density from the sliced faces.
 - `world.hpp` changes are expensive to compile.

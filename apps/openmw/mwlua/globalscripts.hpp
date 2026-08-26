@@ -28,6 +28,7 @@ namespace MWLua
                 &mOnUseItemHandlers,
                 &mOnNewExteriorHandlers,
                 &mOnPhysicsCollisionHandlers,
+                &mOnPhysicsSliceHandlers,
             });
         }
 
@@ -61,6 +62,21 @@ namespace MWLua
                 callEngineHandlers(mOnPhysicsCollisionHandlers, data);
             });
         }
+        void onPhysicsSlice(const GObject& obj, const MWWorld::Ptr& other, const osg::Vec3f& position,
+            const osg::Vec3f& normal, float speed)
+        {
+            mLua.protectedCall([&](LuaUtil::LuaView& view) {
+                sol::table data = view.newTable();
+                data["object"] = obj;
+                if (!other.isEmpty())
+                    data["other"] = GObject(other);
+                data["position"] = position;
+                data["normal"] = normal;
+                data["speed"] = speed;
+                data["speedMeters"] = speed / Constants::UnitsPerMeter;
+                callEngineHandlers(mOnPhysicsSliceHandlers, data);
+            });
+        }
 
     private:
         EngineHandlerList mObjectActiveHandlers{ "onObjectActive" };
@@ -72,6 +88,7 @@ namespace MWLua
         EngineHandlerList mOnUseItemHandlers{ "_onUseItem" };
         EngineHandlerList mOnNewExteriorHandlers{ "onNewExterior" };
         EngineHandlerList mOnPhysicsCollisionHandlers{ "onPhysicsCollision" };
+        EngineHandlerList mOnPhysicsSliceHandlers{ "onPhysicsSlice" };
     };
 
 }

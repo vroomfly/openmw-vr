@@ -1317,159 +1317,77 @@ namespace MWPhysics
         return nullptr;
     }
 
+    static void reportPhysicsSlice(const MWWorld::Ptr& object, const osg::Vec3f& position,
+        const osg::Vec3f& normal, const osg::Vec3f& impulse)
+    {
+        if (object.isEmpty())
+            return;
+        MWBase::Environment::get().getLuaManager()->physicsSlice(
+            object, MWMechanics::getPlayer(), position, normal, impulse.length());
+    }
+
     bool PhysicsSystem::sliceWorldObject(const MWWorld::Ptr& object, const osg::Vec3f& planePoint,
         const osg::Vec3f& planeNormal, const osg::Vec3f& impulse)
     {
-        if (object.isEmpty() || !mTaskScheduler || !canSwordSliceObject(object))
+        if (!mTaskScheduler)
             return false;
-        if (Settings::physics().mSwordSliceDelay > 1.0e-3f)
+        if (!mApplyingQueuedPlanes && Settings::physics().mSwordSliceDelay > 1.0e-3f)
         {
-            enqueueSliceCut(object, planePoint, planeNormal, impulse);
+            enqueueSlicePlane(planePoint, planeNormal, impulse);
             return true;
         }
+        if (object.isEmpty() || !canSwordSliceObject(object))
+            return false;
         return applySliceWorldObjectCuts(object, { planePoint }, { planeNormal }, impulse);
     }
 
-    void PhysicsSystem::enqueueSliceCut(const MWWorld::Ptr& object, const osg::Vec3f& planePoint,
-        const osg::Vec3f& planeNormal, const osg::Vec3f& impulse)
+    void PhysicsSystem::rememberSliceSweep(const std::vector<osg::Vec3f>& hilts, const std::vector<osg::Vec3f>& tips)
     {
-        if (mPendingSliceCuts.size() >= 32)
-            return;
-        if (mPendingSliceCuts.empty())
-            mPendingSliceStart = osg::Timer::instance()->tick();
-        PendingSliceCut cut;
-        cut.mObject = object;
-        cut.mPlanePoint = planePoint;
-        cut.mPlaneNormal = planeNormal;
-        cut.mImpulse = impulse;
-        cut.mQueuedTick = osg::Timer::instance()->tick();
-        mPendingSliceCuts.push_back(std::move(cut));
+        mLastSliceHilts = hilts;
+        mLastSliceTips = tips;
     }
 
-    void PhysicsSystem::enqueueDebrisSliceCut(const JPH::BodyID& body, const osg::Vec3f& planePoint,
-        const osg::Vec3f& planeNormal, const osg::Vec3f& impulse)
+    void PhysicsSystem::enqueueSlicePlane(const osg::Vec3f& planePoint, const osg::Vec3f& planeNormal,
+        const osg::Vec3f& impulse)
     {
-        if (body.IsInvalid() || mPendingSliceCuts.size() >= 32)
+        if (mPendingSlicePlanes.size() >= 32)
             return;
-        const osg::Timer_t now = osg::Timer::instance()->tick();
-        for (const PendingSliceCut& existing : mPendingSliceCuts)
-        {
-            if (existing.mDebrisBody != body)
-                continue;
-            if (osg::Timer::instance()->delta_s(existing.mQueuedTick, now) < 0.15)
-                return;
-        }
-        if (mPendingSliceCuts.empty())
-            mPendingSliceStart = now;
-        PendingSliceCut cut;
-        cut.mDebrisBody = body;
-        cut.mPlanePoint = planePoint;
-        cut.mPlaneNormal = planeNormal;
-        cut.mImpulse = impulse;
-        cut.mQueuedTick = now;
-        mPendingSliceCuts.push_back(std::move(cut));
+        if (mPendingSlicePlanes.empty())
+            mPendingSliceStart = osg::Timer::instance()->tick();
+        PendingSlicePlane plane;
+        plane.mPlanePoint = planePoint;
+        plane.mPlaneNormal = planeNormal;
+        plane.mImpulse = impulse;
+        plane.mHilts = mLastSliceHilts;
+        plane.mTips = mLastSliceTips;
+        mPendingSlicePlanes.push_back(std::move(plane));
     }
 
     void PhysicsSystem::flushPendingSlices(bool force)
     {
-        if (mPendingSliceCuts.empty())
+        if (mPendingSlicePlanes.empty())
             return;
         const float delay = Settings::physics().mSwordSliceDelay;
         if (!force && delay > 1.0e-3f
             && osg::Timer::instance()->delta_s(mPendingSliceStart, osg::Timer::instance()->tick()) < delay)
             return;
 
-        std::vector<PendingSliceCut> cuts = std::move(mPendingSliceCuts);
-        mPendingSliceCuts.clear();
+        std::vector<PendingSlicePlane> planes = std::move(mPendingSlicePlanes);
+        mPendingSlicePlanes.clear();
         mPendingSliceStart = 0;
 
-        struct ObjectBurst
+        mApplyingQueuedPlanes = true;
+        const MWWorld::Ptr actor = MWMechanics::getPlayer();
+        for (const PendingSlicePlane& plane : planes)
         {
-            MWWorld::Ptr mObject;
-            std::vector<osg::Vec3f> mPoints;
-            std::vector<osg::Vec3f> mNormals;
-            osg::Vec3f mImpulse;
-        };
-        std::vector<ObjectBurst> objects;
-        struct DebrisBurst
-        {
-            JPH::BodyID mBody;
-            std::vector<osg::Vec3f> mPoints;
-            std::vector<osg::Vec3f> mNormals;
-            osg::Vec3f mImpulse;
-        };
-        std::vector<DebrisBurst> debrisBursts;
-
-        for (PendingSliceCut& cut : cuts)
-        {
-            if (!cut.mObject.isEmpty())
-            {
-                ObjectBurst* burst = nullptr;
-                for (ObjectBurst& existing : objects)
-                {
-                    if (existing.mObject.mRef == cut.mObject.mRef)
-                    {
-                        burst = &existing;
-                        break;
-                    }
-                }
-                if (!burst)
-                {
-                    objects.push_back({ cut.mObject, {}, {}, cut.mImpulse });
-                    burst = &objects.back();
-                }
-                burst->mPoints.push_back(cut.mPlanePoint);
-                burst->mNormals.push_back(cut.mPlaneNormal);
-                burst->mImpulse = cut.mImpulse;
+            if (plane.mHilts.empty() || plane.mHilts.size() != plane.mTips.size())
                 continue;
-            }
-            if (cut.mDebrisBody.IsInvalid())
-                continue;
-            DebrisBurst* burst = nullptr;
-            for (DebrisBurst& existing : debrisBursts)
-            {
-                if (existing.mBody == cut.mDebrisBody)
-                {
-                    burst = &existing;
-                    break;
-                }
-            }
-            if (!burst)
-            {
-                debrisBursts.push_back({ cut.mDebrisBody, {}, {}, cut.mImpulse });
-                burst = &debrisBursts.back();
-            }
-            burst->mPoints.push_back(cut.mPlanePoint);
-            burst->mNormals.push_back(cut.mPlaneNormal);
-            burst->mImpulse = cut.mImpulse;
+            rememberSliceSweep(plane.mHilts, plane.mTips);
+            sliceHitDebris(actor, plane.mHilts, plane.mTips);
+            for (const auto& hit : collectSliceHits(actor, plane.mHilts, plane.mTips))
+                sliceWorldObject(hit.first, hit.second, plane.mPlaneNormal, plane.mImpulse);
         }
-
-        for (ObjectBurst& burst : objects)
-            applySliceWorldObjectCuts(burst.mObject, burst.mPoints, burst.mNormals, burst.mImpulse);
-
-        for (DebrisBurst& burst : debrisBursts)
-        {
-            SliceDebris* found = nullptr;
-            for (SliceDebris& piece : mSliceDebris)
-            {
-                if (piece.mBody && piece.mBody->GetID() == burst.mBody)
-                {
-                    found = &piece;
-                    break;
-                }
-            }
-            if (!found)
-                continue;
-            osg::Vec3f extraVel;
-            if (mTaskScheduler)
-                extraVel = Misc::Convert::toOsg(
-                    mTaskScheduler->getBodyInterface().GetLinearVelocity(found->mBody->GetID()));
-            SliceDebris original = std::move(*found);
-            const size_t foundIndex = static_cast<size_t>(found - mSliceDebris.data());
-            mSliceDebris.erase(mSliceDebris.begin() + static_cast<std::ptrdiff_t>(foundIndex));
-            if (!applySliceDebrisCuts(original, burst.mPoints, burst.mNormals, burst.mImpulse, extraVel))
-                mSliceDebris.push_back(std::move(original));
-        }
+        mApplyingQueuedPlanes = false;
     }
 
     bool PhysicsSystem::applySliceWorldObjectCuts(const MWWorld::Ptr& object,
@@ -1578,17 +1496,19 @@ namespace MWPhysics
                 if (away.normalize() > 1.0e-4f)
                     pieceImpulse = impulse + away * 70.f;
             }
-            spawnSliceDebrisPiece(debris, objectScale, localToWorld, worldRot, pieceImpulse, baseNode, osg::Vec3f());
+            spawnSliceDebrisPiece(
+                debris, objectScale, localToWorld, worldRot, pieceImpulse, baseNode, osg::Vec3f(), object);
         }
 
         Log(Debug::Info) << "Sliced '" << object.getCellRef().getRefId() << "' into " << sliced.mDebris.size()
                          << " debris piece(s) from " << localPoints.size() << " cut(s)";
+        reportPhysicsSlice(object, planePoints.front(), planeNormals.front(), impulse);
         return true;
     }
 
     bool PhysicsSystem::spawnSliceDebrisPiece(const MeshPiece& debris, const osg::Vec3f& objectScale,
         const osg::Matrixd& localToWorld, const osg::Quat& worldRot, const osg::Vec3f& impulse, osg::Node* anchor,
-        const osg::Vec3f& extraLinearVel)
+        const osg::Vec3f& extraLinearVel, const MWWorld::Ptr& source)
     {
         osg::Group* parentGroup = nullptr;
         if (anchor)
@@ -1651,6 +1571,7 @@ namespace MWPhysics
         piece.mBody = mTaskScheduler->createPhysicsBody(settings);
         piece.mNode = std::move(node);
         piece.mAnchor = inheritFromObject ? anchor : nullptr;
+        piece.mSource = source;
         piece.mSpawnTick = osg::Timer::instance()->tick();
         if (!piece.mBody)
         {
@@ -1693,6 +1614,8 @@ namespace MWPhysics
     {
         if (!Settings::physics().mSwordSlice || !mTaskScheduler || hilts.empty() || hilts.size() != tips.size()
             || mSliceDebris.empty())
+            return;
+        if (!mApplyingQueuedPlanes && Settings::physics().mSwordSliceDelay > 1.0e-3f)
             return;
 
         osg::Vec3f blade = tips.back() - hilts.back();
@@ -1764,7 +1687,7 @@ namespace MWPhysics
             SliceDebris& debris = mSliceDebris[i];
             if (!debris.mBody)
                 continue;
-            if (osg::Timer::instance()->delta_s(debris.mSpawnTick, now) < 0.12)
+            if (!mApplyingQueuedPlanes && osg::Timer::instance()->delta_s(debris.mSpawnTick, now) < 0.12)
                 continue;
 
             JPH::BodyLockRead lock(mPhysicsSystem.GetBodyLockInterface(), debris.mBody->GetID());
@@ -1798,15 +1721,6 @@ namespace MWPhysics
             return;
 
         const osg::Vec3f planePoint = hilts.back();
-        if (Settings::physics().mSwordSliceDelay > 1.0e-3f)
-        {
-            for (size_t idx : toSlice)
-            {
-                if (mSliceDebris[idx].mBody)
-                    enqueueDebrisSliceCut(mSliceDebris[idx].mBody->GetID(), planePoint, planeNormal, impulse);
-            }
-            return;
-        }
 
         std::vector<SliceDebris> originals;
         originals.reserve(toSlice.size());
@@ -1881,11 +1795,12 @@ namespace MWPhysics
                     pieceImpulse = impulse + away * 70.f;
             }
             if (spawnSliceDebrisPiece(piece, osg::Vec3f(1.f, 1.f, 1.f), meshToWorld, worldRot, pieceImpulse,
-                    original.mAnchor.get(), extraVel))
+                    original.mAnchor.get(), extraVel, original.mSource))
                 ++spawned;
         }
         if (spawned == 0)
             return false;
+        reportPhysicsSlice(original.mSource, planePoints.front(), planeNormals.front(), impulse);
         destroyOneSliceDebris(original);
         return true;
     }
@@ -1923,7 +1838,7 @@ namespace MWPhysics
                 destroyOneSliceDebris(debris);
         }
         mSliceDebris.clear();
-        mPendingSliceCuts.clear();
+        mPendingSlicePlanes.clear();
         mPendingSliceStart = 0;
     }
 

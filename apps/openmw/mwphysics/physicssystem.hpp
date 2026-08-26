@@ -288,6 +288,8 @@ namespace MWPhysics
             int handIndex, const std::vector<VRHandBonePhysics>& bones, bool enabled);
         bool sliceWorldObject(const MWWorld::Ptr& object, const osg::Vec3f& planePoint,
             const osg::Vec3f& planeNormal, const osg::Vec3f& impulse);
+        void rememberSliceSweep(const std::vector<osg::Vec3f>& hilts, const std::vector<osg::Vec3f>& tips);
+        bool applyingQueuedSlicePlanes() const { return mApplyingQueuedPlanes; }
         void sliceHitDebris(const MWWorld::ConstPtr& actor, const std::vector<osg::Vec3f>& hilts,
             const std::vector<osg::Vec3f>& tips);
         std::vector<std::pair<MWWorld::Ptr, osg::Vec3f>> collectSliceHits(const MWWorld::ConstPtr& actor,
@@ -329,10 +331,7 @@ namespace MWPhysics
         void syncSliceDebris();
         void destroySliceDebris();
         void destroyOneSliceDebris(SliceDebris& debris);
-        void enqueueSliceCut(const MWWorld::Ptr& object, const osg::Vec3f& planePoint,
-            const osg::Vec3f& planeNormal, const osg::Vec3f& impulse);
-        void enqueueDebrisSliceCut(const JPH::BodyID& body, const osg::Vec3f& planePoint,
-            const osg::Vec3f& planeNormal, const osg::Vec3f& impulse);
+        void enqueueSlicePlane(const osg::Vec3f& planePoint, const osg::Vec3f& planeNormal, const osg::Vec3f& impulse);
         void flushPendingSlices(bool force);
         bool applySliceWorldObjectCuts(const MWWorld::Ptr& object, const std::vector<osg::Vec3f>& planePoints,
             const std::vector<osg::Vec3f>& planeNormals, const osg::Vec3f& impulse);
@@ -340,7 +339,7 @@ namespace MWPhysics
             const std::vector<osg::Vec3f>& planeNormals, const osg::Vec3f& impulse, const osg::Vec3f& extraVel);
         bool spawnSliceDebrisPiece(const MeshPiece& debris, const osg::Vec3f& objectScale,
             const osg::Matrixd& localToWorld, const osg::Quat& worldRot, const osg::Vec3f& impulse, osg::Node* anchor,
-            const osg::Vec3f& extraLinearVel);
+            const osg::Vec3f& extraLinearVel, const MWWorld::Ptr& source);
         void ensureVRHandBodies();
         void updateVRHandBodies(float dt);
         void destroyVRHandBodies();
@@ -420,20 +419,23 @@ namespace MWPhysics
             JPH::Body* mBody = nullptr;
             osg::ref_ptr<osg::MatrixTransform> mNode;
             osg::ref_ptr<osg::Node> mAnchor;
+            MWWorld::Ptr mSource;
             osg::Timer_t mSpawnTick = 0;
         };
         std::vector<SliceDebris> mSliceDebris;
-        struct PendingSliceCut
+        struct PendingSlicePlane
         {
-            MWWorld::Ptr mObject;
-            JPH::BodyID mDebrisBody;
             osg::Vec3f mPlanePoint;
             osg::Vec3f mPlaneNormal;
             osg::Vec3f mImpulse;
-            osg::Timer_t mQueuedTick = 0;
+            std::vector<osg::Vec3f> mHilts;
+            std::vector<osg::Vec3f> mTips;
         };
-        std::vector<PendingSliceCut> mPendingSliceCuts;
+        std::vector<PendingSlicePlane> mPendingSlicePlanes;
+        std::vector<osg::Vec3f> mLastSliceHilts;
+        std::vector<osg::Vec3f> mLastSliceTips;
         osg::Timer_t mPendingSliceStart = 0;
+        bool mApplyingQueuedPlanes = false;
 
         using HeightFieldMap = std::map<std::pair<int, int>, std::unique_ptr<HeightField>>;
         HeightFieldMap mHeightFields;

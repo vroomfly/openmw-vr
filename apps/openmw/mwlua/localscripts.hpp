@@ -113,6 +113,8 @@ namespace MWLua
         void onJailTimeServed(int days) { callEngineHandlers(mOnJailTimeServed, days); }
         void onPhysicsCollision(const MWWorld::Ptr& other, const osg::Vec3f& position, const osg::Vec3f& normal,
             float speed, bool hitWater);
+        void onPhysicsSlice(const MWWorld::Ptr& other, const osg::Vec3f& position, const osg::Vec3f& normal,
+            float speed);
 
         void applyStatsCache();
 
@@ -145,6 +147,7 @@ namespace MWLua
         EngineHandlerList mOnSkillLevelUp{ "_onSkillLevelUp" };
         EngineHandlerList mOnJailTimeServed{ "_onJailTimeServed" };
         EngineHandlerList mOnPhysicsCollisionHandlers{ "onPhysicsCollision" };
+        EngineHandlerList mOnPhysicsSliceHandlers{ "onPhysicsSlice" };
     };
 
 }

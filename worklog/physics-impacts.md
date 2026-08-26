@@ -19,10 +19,20 @@ engineHandlers = {
         -- data.speedMeters same value in meters / second
         -- data.hitWater    true if the other body is the water collider
     end,
+    onPhysicsSlice = function(data)
+        -- data.object      furniture/item that was cut (source object for debris re-slices)
+        -- data.other       actor who swung (usually the player)
+        -- data.position    util.vector3 cut plane point
+        -- data.normal      util.vector3 cut plane normal
+        -- data.speed       swing impulse length, Morrowind units
+        -- data.speedMeters same value in meters
+    end,
 }
 ```
 
 Wired from `Object::onContactAdded` (Jolt job thread, queued) → drain after `PhysicsSystem::Update` → `LuaManager::physicsCollision` → `onPhysicsCollision`.
+
+A successful sword/axe mesh split calls `LuaManager::physicsSlice` → `onPhysicsSlice`. Debris re-slices use the original furniture as `object`.
 
 Skipped: VR hands (`HAND`), sensors, resting contacts below ~30 units/s, more than one event per object per step, reports closer than 120ms. Furniture static bodies do not emit; the moving item does.
 
@@ -31,6 +41,7 @@ Skipped: VR hands (`HAND`), sensors, resting contacts below ~30 units/s, more th
 `files/data/scripts/omw/physics/impacts.lua` (listed in `builtin.omwscripts`).
 
 - Collision sound if speed ≥ 0.45 m/s.
+- Cut sound on `onPhysicsSlice` (same material files; prefers `*_cut` / `*_slice` / `*_crash` when present).
 - Prefers `sounds/physics/*.wav` (Lua Physics naming: `Glass__01.wav` → `glass`).
 - Water: `sound/Fx/impact/Water` from Impact Effects, else vanilla `DefaultLandWater`.
 - If those files are missing, vanilla sound IDs (`Item Potion Down`, `Body Fall Small`, …).

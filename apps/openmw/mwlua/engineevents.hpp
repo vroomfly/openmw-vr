@@ -96,8 +96,18 @@ namespace MWLua
             float mSpeed = 0.f;
             bool mHitWater = false;
         };
+        struct OnPhysicsSlice
+        {
+            ESM::RefNum mObject;
+            ESM::RefNum mOther;
+            bool mHasOther = false;
+            osg::Vec3f mPosition;
+            osg::Vec3f mNormal;
+            float mSpeed = 0.f;
+        };
         using Event = std::variant<OnActive, OnInactive, OnConsume, OnActivate, OnUseItem, OnNewExterior, OnTeleported,
-            OnAnimationTextKey, OnAnimationEnded, OnSkillUse, OnSkillLevelUp, OnJailTimeServed, OnPhysicsCollision>;
+            OnAnimationTextKey, OnAnimationEnded, OnSkillUse, OnSkillLevelUp, OnJailTimeServed, OnPhysicsCollision,
+            OnPhysicsSlice>;
 
         void clear() { mQueue.clear(); }
         void addToQueue(Event e) { mQueue.push_back(std::move(e)); }
