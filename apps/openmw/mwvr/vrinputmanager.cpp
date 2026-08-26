@@ -8,8 +8,10 @@
 #include "vrutil.hpp"
 
 #include <components/debug/debuglog.hpp>
+#include <components/misc/constants.hpp>
 #include <components/sceneutil/visitor.hpp>
 #include <components/sdlutil/sdlmappings.hpp>
+#include <components/settings/values.hpp>
 #include <components/vr/session.hpp>
 #include <components/vr/trackingmanager.hpp>
 #include <components/vr/viewer.hpp>
@@ -19,6 +21,11 @@
 #include <components/xr/instance.hpp>
 #include <components/xr/session.hpp>
 
+#include <algorithm>
+#include <exception>
+#include <optional>
+#include <string>
+#include <variant>
 #include <MyGUI_InputManager.h>
 
 #include "../mwbase/environment.hpp"
@@ -343,9 +350,131 @@ namespace MWVR
 
     void VRInputManager::onSpaceUpdate()
     {
-        if (!VR::getKBMouseModeActive()
-            && MWBase::Environment::get().getStateManager()->getState() == MWBase::StateManager::State_Running)
-            updateRealisticCombat(mDt);
+        if (VR::getKBMouseModeActive())
+            return;
+        if (MWBase::Environment::get().getStateManager()->getState() != MWBase::StateManager::State_Running)
+            return;
+        updateRealisticCombat(mDt);
+        updateGripForce(mDt);
     }
 
+    namespace
+    {
+        bool xrActionIsPressed(XR::ActionSet& actions, const std::string& id, float threshold)
+        {
+            try
+            {
+                std::optional<XR::InputAction::Value> value = actions.getValue(id);
+                if (!value)
+                    return false;
+                if (const bool* pressed = std::get_if<bool>(&*value))
+                    return *pressed;
+                if (const float* amount = std::get_if<float>(&*value))
+                    return *amount >= threshold;
+            }
+            catch (const std::exception&)
+            {
+            }
+            return false;
+        }
+
+        bool leftGripPressed(XR::ActionSet& actions)
+        {
+            const bool leftHanded = Settings::vr().mLeftHandedMode;
+            const char* valuePath
+                = leftHanded ? "/user/hand/right/input/squeeze/value" : "/user/hand/left/input/squeeze/value";
+            const char* clickPath
+                = leftHanded ? "/user/hand/right/input/squeeze/click" : "/user/hand/left/input/squeeze/click";
+            return xrActionIsPressed(actions, valuePath, 0.55f) || xrActionIsPressed(actions, clickPath, 0.55f);
+        }
+    }
+
+    void VRInputManager::updateGripForce(float dt)
+    {
+        auto world = MWBase::Environment::get().getWorld();
+
+        const bool guiMode = MWBase::Environment::get().getWindowManager()->isGuiMode();
+        const bool enabled = Settings::physics().mHandForce && Settings::physics().mItemPhysics && !guiMode;
+        if (!enabled)
+        {
+            if (mGripForceHeld)
+            {
+                world->setHandForceSphere(osg::Vec3f(), 0.f, osg::Vec3f(), osg::Quat(), false);
+                mGripForceHeld = false;
+            }
+            mGripForceLockout = false;
+            return;
+        }
+
+        if (!leftGripPressed(mXRInput->getActionSet(MWActionSet::Actions)))
+        {
+            if (mGripForceHeld)
+                world->setHandForceSphere(osg::Vec3f(), 0.f, osg::Vec3f(), osg::Quat(), false);
+            mGripForceHeld = false;
+            mGripForceLockout = false;
+            return;
+        }
+
+        if (mGripForceLockout)
+        {
+            world->setHandForceSphere(osg::Vec3f(), 0.f, osg::Vec3f(), osg::Quat(), false);
+            mGripForceHeld = false;
+            return;
+        }
+
+        const bool leftHanded = Settings::vr().mLeftHandedMode;
+        const char* handSpace = leftHanded ? OpenXRInput::RightHandGrip : OpenXRInput::LeftHandGrip;
+        auto space = mXRInput->getSpace(handSpace);
+        if (!space)
+            space = mXRInput->getSpace(leftHanded ? OpenXRInput::RightHandAim : OpenXRInput::LeftHandAim);
+        auto viewSpace = mXRInput->getSpace(OpenXRInput::DefaultReferenceSpaceView);
+        if (!space || !viewSpace)
+        {
+            if (mGripForceHeld)
+            {
+                world->setHandForceSphere(osg::Vec3f(), 0.f, osg::Vec3f(), osg::Quat(), false);
+                mGripForceHeld = false;
+            }
+            return;
+        }
+
+        const VR::TrackingPose handPose = space->locateInWorld();
+        const VR::TrackingPose viewPose = viewSpace->locateInWorld();
+        if (!handPose.status || !viewPose.status)
+        {
+            if (mGripForceHeld)
+            {
+                world->setHandForceSphere(osg::Vec3f(), 0.f, osg::Vec3f(), osg::Quat(), false);
+                mGripForceHeld = false;
+            }
+            return;
+        }
+
+        const osg::Vec3f handPos = handPose.pose.position.asMWUnits();
+        osg::Vec3f velocity(0.f, 0.f, 0.f);
+        if (mGripForceHeld)
+        {
+            const float step = std::max(dt, 1.0e-4f);
+            velocity = (handPos - mGripForceLastHandPos) / step;
+        }
+        mGripForceLastHandPos = handPos;
+        mGripForceHeld = true;
+
+        const osg::Vec3f headPos = viewPose.pose.position.asMWUnits();
+        osg::Vec3f forward = viewPose.pose.orientation * osg::Vec3f(0.f, 1.f, 0.f);
+        if (forward.normalize() < 1.0e-4f)
+            forward = osg::Vec3f(0.f, 1.f, 0.f);
+
+        const float radius = Settings::physics().mHandForceRadius;
+        const float throwSpeed = Settings::physics().mHandForceThrowSpeed;
+        // Sphere sits on the head and extends only forward, so a large radius cannot
+        // reach items behind the player.
+        const osg::Vec3f center = headPos + forward * radius;
+        world->setHandForceSphere(center, radius, handPos, handPose.pose.orientation, true);
+
+        const float speedMs = velocity.length() / Constants::UnitsPerMeter;
+        if (mGripForceHeld && throwSpeed > 0.f && speedMs >= throwSpeed)
+            mGripForceLockout = true;
+        mGripForceHeld = true;
+    }
 }

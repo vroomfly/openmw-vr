@@ -3,6 +3,8 @@
 
 #include <variant>
 
+#include <osg/Vec3f>
+
 #include <components/esm3/cellref.hpp> // defines RefNum that is used as a unique id
 
 #include "../mwworld/cellstore.hpp"
@@ -84,8 +86,18 @@ namespace MWLua
             ESM::RefNum mActor;
             int mDays;
         };
+        struct OnPhysicsCollision
+        {
+            ESM::RefNum mObject;
+            ESM::RefNum mOther;
+            bool mHasOther = false;
+            osg::Vec3f mPosition;
+            osg::Vec3f mNormal;
+            float mSpeed = 0.f;
+            bool mHitWater = false;
+        };
         using Event = std::variant<OnActive, OnInactive, OnConsume, OnActivate, OnUseItem, OnNewExterior, OnTeleported,
-            OnAnimationTextKey, OnAnimationEnded, OnSkillUse, OnSkillLevelUp, OnJailTimeServed>;
+            OnAnimationTextKey, OnAnimationEnded, OnSkillUse, OnSkillLevelUp, OnJailTimeServed, OnPhysicsCollision>;
 
         void clear() { mQueue.clear(); }
         void addToQueue(Event e) { mQueue.push_back(std::move(e)); }

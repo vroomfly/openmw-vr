@@ -33,6 +33,19 @@ namespace Settings
         SettingValue<float> mSwordSliceRange{ mIndex, "Physics", "sword slice range", makeMaxSanitizerFloat(0) };
         SettingValue<float> mSwordSliceMaxObjectSize{ mIndex, "Physics", "sword slice max object size",
             makeMaxSanitizerFloat(0) };
+        SettingValue<float> mSwordSliceDelay{ mIndex, "Physics", "sword slice delay",
+            makeClampSanitizerFloat(0, 5) };
+        SettingValue<bool> mHandForce{ mIndex, "Physics", "hand force" };
+        SettingValue<float> mHandForceRadius{ mIndex, "Physics", "hand force radius", makeMaxSanitizerFloat(1) };
+        SettingValue<float> mHandForceDistance{ mIndex, "Physics", "hand force distance", makeMaxSanitizerFloat(0) };
+        SettingValue<float> mHandForceStrength{ mIndex, "Physics", "hand force strength", makeMaxSanitizerFloat(0.1f) };
+        SettingValue<float> mHandForceScatter{ mIndex, "Physics", "hand force scatter", makeClampSanitizerFloat(0, 1) };
+        SettingValue<float> mHandForceSpin{ mIndex, "Physics", "hand force spin", makeMaxSanitizerFloat(0) };
+        SettingValue<float> mHandForceThrowSpeed{ mIndex, "Physics", "hand force throw speed",
+            makeMaxSanitizerFloat(0) };
+        SettingValue<float> mHandForceInertia{ mIndex, "Physics", "hand force inertia", makeMaxSanitizerFloat(0.05f) };
+        SettingValue<float> mHandForceHover{ mIndex, "Physics", "hand force hover", makeMaxSanitizerFloat(0) };
+        SettingValue<bool> mHandForceDebug{ mIndex, "Physics", "hand force debug" };
     };
 }
 

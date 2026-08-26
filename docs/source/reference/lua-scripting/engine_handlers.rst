@@ -64,6 +64,12 @@ Engine handler is a function defined by a script, that can be called by the engi
     - Object is activated by an actor.
   * - onNewExterior(cell)
     - A new exterior cell not defined by a content file has been generated.
+  * - onPhysicsCollision(data)
+    - | A dynamic physics item collided. ``data`` is a table:
+      | ``object`` (the item), ``other`` (the other object or nil),
+      | ``position`` and ``normal`` (``util.vector3``),
+      | ``speed`` (Morrowind units/s), ``speedMeters``, ``hitWater``.
+      | Also available on local scripts attached to the colliding item.
 
 **Only for local scripts**
 
@@ -91,6 +97,8 @@ Engine handler is a function defined by a script, that can be called by the engi
     - | Called on an actor when they consume an item (e.g. a potion).
       | Similarly to onActivated, the item has already been removed
       | from the actor's inventory, and the count was set to zero.
+  * - onPhysicsCollision(data)
+    - | Same table as the global handler, fired on the colliding item.
 
 **Only menu scripts and local scripts attached to a player**
 

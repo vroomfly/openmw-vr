@@ -16,7 +16,9 @@ OpenMW 0.51 is not a git ancestor of this branch: cherry-pick replays patches on
 
 - [vr-architecture.md](vr-architecture.md) — how VR is layered, what it changes in the game, and where it still pokes stock OpenMW.
 - [jolt-item-physics.md](jolt-item-physics.md) — VR hand / item / shelf Jolt physics: settings, layers, spawn path, frame order, file map, pitfalls.
-- [sword-slice-furniture.md](sword-slice-furniture.md) — plane-cut statics with a VR sword; remainder mesh + falling hull debris.
+- [hand-force.md](hand-force.md) — left-grip sphere that shoves dynamic items with the hand.
+- [physics-impacts.md](physics-impacts.md) — Lua `onPhysicsCollision`, impact sounds, breakable bottles.
+- [sword-slice-furniture.md](sword-slice-furniture.md) — VR sword/axe mesh split, debris, re-slice.
 - [merge-conflicts-050-to-051.md](merge-conflicts-050-to-051.md) — every manual conflict stop, what collided, and how it was resolved.
 
 ## Policy used during the cherry-pick

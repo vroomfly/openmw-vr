@@ -11,6 +11,9 @@
 #include <components/vr/session.hpp>
 #include <components/vr/vr.hpp>
 
+#include <osg/Quat>
+#include <osg/Vec3f>
+
 #include "../mwworld/ptr.hpp"
 
 namespace XR
@@ -79,6 +82,7 @@ namespace MWVR
     protected:
         void updateVRPointer(bool disableControls);
         void updateRealisticCombat(float dt);
+        void updateGripForce(float dt);
         void updateVoidMessages();
 
         void injectChannelValue(MWInput::Actions action, float value);
@@ -99,6 +103,9 @@ namespace MWVR
         float mScrollSpeed = 0.f;
         float mScrollPoints = 0.f;
         osg::ref_ptr<osg::Node> mVRAimNode;
+        bool mGripForceHeld = false;
+        bool mGripForceLockout = false;
+        osg::Vec3f mGripForceLastHandPos;
 
         std::optional<std::chrono::steady_clock::time_point> mGameMenuLongPressTimer;
         std::queue<std::string> mVoidMessages;

@@ -74,6 +74,10 @@ namespace MWBase
         virtual void objectTeleported(const MWWorld::Ptr& ptr) = 0;
         virtual void itemConsumed(const MWWorld::Ptr& consumable, const MWWorld::Ptr& actor) = 0;
         virtual void objectActivated(const MWWorld::Ptr& object, const MWWorld::Ptr& actor) = 0;
+        /// Dynamic item collision from the physics engine. `other` may be empty (world, terrain, water).
+        virtual void physicsCollision(const MWWorld::Ptr& object, const MWWorld::Ptr& other,
+            const osg::Vec3f& position, const osg::Vec3f& normal, float speed, bool hitWater)
+            = 0;
         virtual void useItem(const MWWorld::Ptr& object, const MWWorld::Ptr& actor, bool force) = 0;
         virtual void animationTextKey(const MWWorld::Ptr& actor, const std::string& key) = 0;
         virtual void playAnimation(const MWWorld::Ptr& object, const std::string& groupname,

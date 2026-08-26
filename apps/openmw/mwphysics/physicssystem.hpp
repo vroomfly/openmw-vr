@@ -17,8 +17,10 @@
 #include <Jolt/Physics/Body/BodyID.h>
 
 #include <osg/BoundingBox>
+#include <osg/Matrixd>
 #include <osg/Quat>
 #include <osg/Timer>
+#include <osg/Vec3f>
 #include <osg/ref_ptr>
 
 #include <components/vfs/pathutil.hpp>
@@ -69,6 +71,7 @@ namespace MWPhysics
     class PhysicsTaskScheduler;
     class Projectile;
     enum ScriptedCollisionType : char;
+    struct MeshPiece;
 
     using ActorMap = std::unordered_map<const MWWorld::LiveCellRefBase*, std::shared_ptr<Actor>>;
 
@@ -285,8 +288,12 @@ namespace MWPhysics
             int handIndex, const std::vector<VRHandBonePhysics>& bones, bool enabled);
         bool sliceWorldObject(const MWWorld::Ptr& object, const osg::Vec3f& planePoint,
             const osg::Vec3f& planeNormal, const osg::Vec3f& impulse);
+        void sliceHitDebris(const MWWorld::ConstPtr& actor, const std::vector<osg::Vec3f>& hilts,
+            const std::vector<osg::Vec3f>& tips);
         std::vector<std::pair<MWWorld::Ptr, osg::Vec3f>> collectSliceHits(const MWWorld::ConstPtr& actor,
             const std::vector<osg::Vec3f>& hilts, const std::vector<osg::Vec3f>& tips) const;
+        void setHandForceSphere(const osg::Vec3f& center, float radius, const osg::Vec3f& handPos,
+            const osg::Quat& handRot, bool active);
         // ## VR_PATCH END
 
         void reportCollision(const osg::Vec3f& position, const osg::Vec3f& normal);
@@ -315,15 +322,31 @@ namespace MWPhysics
         const JPH::BodyInterface& getBodyInterface() const;
 
     private:
+        struct SliceDebris;
         void updateWater();
         void updatePtrHolders();
         void syncDynamicObjects();
         void syncSliceDebris();
         void destroySliceDebris();
+        void destroyOneSliceDebris(SliceDebris& debris);
+        void enqueueSliceCut(const MWWorld::Ptr& object, const osg::Vec3f& planePoint,
+            const osg::Vec3f& planeNormal, const osg::Vec3f& impulse);
+        void enqueueDebrisSliceCut(const JPH::BodyID& body, const osg::Vec3f& planePoint,
+            const osg::Vec3f& planeNormal, const osg::Vec3f& impulse);
+        void flushPendingSlices(bool force);
+        bool applySliceWorldObjectCuts(const MWWorld::Ptr& object, const std::vector<osg::Vec3f>& planePoints,
+            const std::vector<osg::Vec3f>& planeNormals, const osg::Vec3f& impulse);
+        bool applySliceDebrisCuts(SliceDebris& original, const std::vector<osg::Vec3f>& planePoints,
+            const std::vector<osg::Vec3f>& planeNormals, const osg::Vec3f& impulse, const osg::Vec3f& extraVel);
+        bool spawnSliceDebrisPiece(const MeshPiece& debris, const osg::Vec3f& objectScale,
+            const osg::Matrixd& localToWorld, const osg::Quat& worldRot, const osg::Vec3f& impulse, osg::Node* anchor,
+            const osg::Vec3f& extraLinearVel);
         void ensureVRHandBodies();
         void updateVRHandBodies(float dt);
         void destroyVRHandBodies();
+        void applyHandForceSphere(float dt);
         void updateItemPhysicsDebug();
+        void updateHandForceDebug();
 
         void prepareSimulation(bool willSimulate, std::vector<Simulation>& simulations);
 
@@ -364,13 +387,53 @@ namespace MWPhysics
         };
         std::array<VRHandCollider, 2> mVRHands;
 
+        struct HandForceState
+        {
+            osg::Vec3f mCenter;
+            osg::Vec3f mHandPos;
+            osg::Quat mHandRot;
+            float mRadius = 0.f;
+            bool mActive = false;
+        };
+        HandForceState mHandForce;
+        struct HandForceBodyState
+        {
+            JPH::BodyID mId;
+            osg::Vec3f mLocalOffset;
+            osg::Vec3f mFollowPos;
+            osg::Vec3f mFollowVel;
+            float mLinearScale = 1.f;
+            osg::Vec3f mSpin;
+            bool mFollowInit = false;
+        };
+        std::vector<HandForceBodyState> mHandForceBodies;
+        struct HandForceDebugLine
+        {
+            osg::Vec3f mHand;
+            osg::Vec3f mTarget;
+            osg::Vec3f mBody;
+        };
+        std::vector<HandForceDebugLine> mHandForceDebugLines;
+
         struct SliceDebris
         {
             JPH::Body* mBody = nullptr;
             osg::ref_ptr<osg::MatrixTransform> mNode;
             osg::ref_ptr<osg::Node> mAnchor;
+            osg::Timer_t mSpawnTick = 0;
         };
         std::vector<SliceDebris> mSliceDebris;
+        struct PendingSliceCut
+        {
+            MWWorld::Ptr mObject;
+            JPH::BodyID mDebrisBody;
+            osg::Vec3f mPlanePoint;
+            osg::Vec3f mPlaneNormal;
+            osg::Vec3f mImpulse;
+            osg::Timer_t mQueuedTick = 0;
+        };
+        std::vector<PendingSliceCut> mPendingSliceCuts;
+        osg::Timer_t mPendingSliceStart = 0;
 
         using HeightFieldMap = std::map<std::pair<int, int>, std::unique_ptr<HeightField>>;
         HeightFieldMap mHeightFields;
@@ -392,6 +455,8 @@ namespace MWPhysics
         osg::ref_ptr<osg::Group> mParentNode;
         osg::ref_ptr<osg::Group> mItemPhysicsDebugRoot;
         osg::ref_ptr<osg::Geometry> mItemPhysicsDebugGeom;
+        osg::ref_ptr<osg::Group> mHandForceDebugRoot;
+        osg::ref_ptr<osg::Geometry> mHandForceDebugGeom;
 
         float mPhysicsDt;
 

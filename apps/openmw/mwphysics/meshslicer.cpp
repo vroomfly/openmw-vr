@@ -4,6 +4,7 @@
 #include <array>
 #include <cmath>
 #include <cstdint>
+#include <functional>
 #include <map>
 #include <set>
 #include <tuple>
@@ -178,13 +179,15 @@ namespace MWPhysics
             {
                 if (drawable.getNodeMask() == 0)
                     return;
-                for (osg::Node* node : getNodePath())
+                const osg::NodePath& path = getNodePath();
+                // Skip nested debris visuals, but still collect when the walk starts on a debris node.
+                for (size_t i = 1; i < path.size(); ++i)
                 {
-                    if (node && node->getName() == "slice-debris")
+                    if (path[i] && path[i]->getName() == "slice-debris")
                         return;
                 }
-                osg::Matrixd world = osg::computeLocalToWorld(getNodePath());
-                osg::ref_ptr<osg::StateSet> stateSet = mergePathStateSet(getNodePath(), drawable);
+                osg::Matrixd world = osg::computeLocalToWorld(path);
+                osg::ref_ptr<osg::StateSet> stateSet = mergePathStateSet(path, drawable);
                 if (const osg::Geometry* geometry = drawable.asGeometry())
                     collectFromGeometry(*geometry, world * mWorldToLocal, stateSet.get(), mMeshId, mOut);
                 ++mMeshId;
@@ -1007,7 +1010,10 @@ namespace MWPhysics
             geom->setColorArray(colors, osg::Array::BIND_PER_VERTEX);
             geom->addPrimitiveSet(elements);
             if (stateSet)
-                geom->setStateSet(static_cast<osg::StateSet*>(stateSet->clone(osg::CopyOp::SHALLOW_COPY)));
+            {
+                geom->setStateSet(static_cast<osg::StateSet*>(
+                    stateSet->clone(osg::CopyOp::DEEP_COPY_STATESETS)));
+            }
             return geom;
         }
     }
@@ -1015,11 +1021,12 @@ namespace MWPhysics
     std::vector<SliceTriangle> collectLocalTriangles(osg::Node& root)
     {
         std::vector<SliceTriangle> out;
-        osg::NodePathList paths = root.getParentalNodePaths();
-        osg::Matrixd worldToLocal;
-        if (!paths.empty())
-            worldToLocal = osg::Matrixd::inverse(osg::computeLocalToWorld(paths.front()));
-        TriangleCollector visitor(out, worldToLocal);
+        // Visitor path is [root, descendants], not the scene path to root. Invert only
+        // root's own matrix so verts land in root-local (model space for a PAT). Using
+        // inverse(full world) warps debris that is parented under a scaled object.
+        osg::NodePath rootPath;
+        rootPath.push_back(&root);
+        TriangleCollector visitor(out, osg::Matrixd::inverse(osg::computeLocalToWorld(rootPath)));
         root.accept(visitor);
         return out;
     }
@@ -1032,7 +1039,8 @@ namespace MWPhysics
 
     SliceResult sliceMesh(
         const std::vector<SliceTriangle>& input, const osg::Vec3f& planePoint, const osg::Vec3f& planeNormal,
-        float minDebrisArea, float minRemainderArea)
+        float minDebrisArea, float minRemainderArea,
+        const std::function<float(const std::vector<SliceTriangle>&)>& remainScore)
     {
         SliceResult result;
         osg::Vec3f normal = planeNormal;
@@ -1078,21 +1086,24 @@ namespace MWPhysics
             for (auto& p : negPieces)
                 pieces.push_back(std::move(p));
 
-            size_t largest = 0;
-            float largestArea = -1.f;
+            size_t keep = 0;
+            float bestScore = -1.f;
+            float keepArea = -1.f;
             for (size_t i = 0; i < pieces.size(); ++i)
             {
                 const float area = pieceArea(pieces[i]);
-                if (area > largestArea)
+                const float score = remainScore ? remainScore(pieces[i]) : area;
+                if (score > bestScore || (score == bestScore && area > keepArea))
                 {
-                    largestArea = area;
-                    largest = i;
+                    bestScore = score;
+                    keepArea = area;
+                    keep = i;
                 }
             }
 
             for (size_t i = 0; i < pieces.size(); ++i)
             {
-                if (i == largest)
+                if (i == keep)
                 {
                     remainderTris.insert(remainderTris.end(), pieces[i].begin(), pieces[i].end());
                     continue;
@@ -1124,10 +1135,108 @@ namespace MWPhysics
         return result;
     }
 
+    SliceResult sliceMeshPlanes(const std::vector<SliceTriangle>& input,
+        const std::vector<osg::Vec3f>& planePoints, const std::vector<osg::Vec3f>& planeNormals,
+        float minDebrisArea, float minRemainderArea,
+        const std::function<float(const std::vector<SliceTriangle>&)>& remainScore)
+    {
+        if (planePoints.size() != planeNormals.size() || planePoints.empty())
+            return {};
+        if (planePoints.size() == 1)
+            return sliceMesh(input, planePoints.front(), planeNormals.front(), minDebrisArea, minRemainderArea,
+                remainScore);
+
+        SliceResult result;
+        if (input.empty())
+            return result;
+        if (minDebrisArea < 1.f)
+            minDebrisArea = 1.f;
+        if (minRemainderArea < 1.f)
+            minRemainderArea = 1.f;
+
+        std::vector<std::vector<SliceTriangle>> pieces = connectedComponents(input);
+        for (size_t p = 0; p < planePoints.size(); ++p)
+        {
+            osg::Vec3f normal = planeNormals[p];
+            if (normal.normalize() < 1.0e-4f)
+                continue;
+            const osg::Vec3f& planePoint = planePoints[p];
+            std::vector<std::vector<SliceTriangle>> next;
+            next.reserve(pieces.size() * 2);
+            for (auto& piece : pieces)
+            {
+                std::vector<SliceTriangle> closed = piece;
+                fillOpenHoles(closed);
+                std::vector<SliceTriangle> positive;
+                std::vector<SliceTriangle> negative;
+                positive.reserve(closed.size());
+                negative.reserve(closed.size());
+                for (const SliceTriangle& tri : closed)
+                    clipTriangle(tri, planePoint, normal, positive, negative);
+                const float posArea = pieceArea(positive);
+                const float negArea = pieceArea(negative);
+                if (posArea > minDebrisArea && negArea > minDebrisArea)
+                {
+                    result.mDidCut = true;
+                    auto take = [&](std::vector<SliceTriangle>&& side, const osg::Vec3f& capN) {
+                        for (auto& component : connectedComponents(side))
+                        {
+                            addCapFaces(component, planePoint, normal, capN);
+                            next.push_back(std::move(component));
+                        }
+                    };
+                    take(std::move(positive), -normal);
+                    take(std::move(negative), normal);
+                }
+                else
+                    next.push_back(std::move(piece));
+            }
+            pieces = std::move(next);
+            if (pieces.size() > 64)
+                break;
+        }
+
+        if (!result.mDidCut)
+            return result;
+
+        size_t keep = 0;
+        float bestScore = -1.f;
+        float keepArea = -1.f;
+        for (size_t i = 0; i < pieces.size(); ++i)
+        {
+            const float area = pieceArea(pieces[i]);
+            const float score = remainScore ? remainScore(pieces[i]) : area;
+            if (score > bestScore || (score == bestScore && area > keepArea))
+            {
+                bestScore = score;
+                keepArea = area;
+                keep = i;
+            }
+        }
+        result.mRemainder = makePiece(std::move(pieces[keep]));
+        for (size_t i = 0; i < pieces.size(); ++i)
+        {
+            if (i == keep)
+                continue;
+            MeshPiece debris = makePiece(std::move(pieces[i]));
+            if (debris.mArea >= minDebrisArea && debris.mTriangles.size() >= 3)
+                result.mDebris.push_back(std::move(debris));
+            else if (!debris.mTriangles.empty())
+            {
+                result.mRemainder.mTriangles.insert(result.mRemainder.mTriangles.end(),
+                    debris.mTriangles.begin(), debris.mTriangles.end());
+            }
+        }
+        result.mRemainder.mArea = pieceArea(result.mRemainder.mTriangles);
+        result.mRemainder.mCentroid = pieceCentroid(result.mRemainder.mTriangles);
+        return result;
+    }
+
     osg::ref_ptr<osg::Geode> meshPieceToGeode(const MeshPiece& piece)
     {
         osg::ref_ptr<osg::Geode> geode = new osg::Geode;
         geode->setName("slice-remainder");
+        geode->getOrCreateStateSet()->setMode(GL_CULL_FACE, osg::StateAttribute::OFF);
 
         std::map<osg::StateSet*, std::vector<SliceTriangle>> groups;
         for (const SliceTriangle& tri : piece.mTriangles)

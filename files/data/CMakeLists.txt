@@ -144,6 +144,7 @@ set(BUILTIN_DATA_FILES
     scripts/omw/mechanics/animationcontroller.lua
     scripts/omw/mechanics/globalcontroller.lua
     scripts/omw/mechanics/playercontroller.lua
+    scripts/omw/physics/impacts.lua
     scripts/omw/settings/menu.lua
     scripts/omw/music/actor.lua
     scripts/omw/settings/player.lua
@@ -292,6 +293,16 @@ set(BUILTIN_DATA_FILES
     mygui/openmw_vr_virtual_keyboard.layout
     mygui/openmw_vr_radial_menu.layout
 )
+
+file(GLOB VR_PHYSICS_SOUND_FILES
+    "${CMAKE_CURRENT_SOURCE_DIR}/sounds/physics/*.wav"
+    "${CMAKE_CURRENT_SOURCE_DIR}/sounds/physics/extra/*.wav"
+    "${CMAKE_CURRENT_SOURCE_DIR}/sound/Fx/impact/Water/*.wav")
+foreach (absPath ${VR_PHYSICS_SOUND_FILES})
+    file(RELATIVE_PATH relPath "${CMAKE_CURRENT_SOURCE_DIR}" "${absPath}")
+    file(TO_CMAKE_PATH "${relPath}" relPath)
+    copy_resource_file("${CMAKE_CURRENT_SOURCE_DIR}/${relPath}" "${OPENMW_RESOURCES_ROOT}" "resources/vfs/${relPath}")
+endforeach ()
 
 foreach (f ${BUILTIN_DATA_FILES})
     copy_resource_file("${CMAKE_CURRENT_SOURCE_DIR}/${f}" "${OPENMW_RESOURCES_ROOT}" "resources/vfs/${f}")

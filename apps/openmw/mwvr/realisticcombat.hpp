@@ -47,8 +47,10 @@ namespace MWVR
         ///    Launch    -> Ready:       When the minimum velocity of swing is lost before minimum distance was swung.
         ///    Launch    -> Swing:       When minimum distance is swung.
         ///                                  - Play Swish sound
-        ///    Swing     -> Impact:      When minimum velocity is lost, or when a hit is detected.
-        ///                                  - Register hit based on max velocity observed in swing state
+///    Swing     -> Impact:      When minimum velocity is lost, or when an actor hit is detected.
+///                                  - Register hit based on max velocity observed in swing state
+///                                  - Sliceable furniture/items are cut on the same melee contact
+///                                    and do not leave Swing, so one slash can hit more than one object.
         ///    Impact    -> Cooldown:    When velocity returns below minimum.
         ///    Cooldown  -> Ready:       When the minimum period has passed since entering Cooldown state
         ///

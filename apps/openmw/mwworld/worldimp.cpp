@@ -3932,7 +3932,14 @@ namespace MWWorld
     std::vector<std::pair<MWWorld::Ptr, osg::Vec3f>> World::getVRMeleeSliceHits(const MWWorld::Ptr& actor,
         const std::vector<osg::Vec3f>& hilts, const std::vector<osg::Vec3f>& tips)
     {
+        mPhysics->sliceHitDebris(actor, hilts, tips);
         return mPhysics->collectSliceHits(actor, hilts, tips);
+    }
+
+    void World::setHandForceSphere(const osg::Vec3f& center, float radius, const osg::Vec3f& handPos,
+        const osg::Quat& handRot, bool active)
+    {
+        mPhysics->setHandForceSphere(center, radius, handPos, handRot, active);
     }
 
 //## VR_PATCH END

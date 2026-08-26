@@ -13,6 +13,7 @@
 #include <Jolt/Jolt.h>
 #include <Jolt/Physics/Collision/Shape/Shape.h>
 
+#include <functional>
 #include <vector>
 
 namespace osg
@@ -53,8 +54,18 @@ namespace MWPhysics
     /// Hide original drawables so sliced remainder geometry can replace them.
     void hideOriginalDrawables(osg::Node& root);
 
+    /// \a remainScore picks the leftover piece (higher wins). Empty uses surface area, so the
+    /// largest chunk stays. Pass a ground-contact score to keep a tree stump planted.
     SliceResult sliceMesh(const std::vector<SliceTriangle>& input, const osg::Vec3f& planePoint,
-        const osg::Vec3f& planeNormal, float minDebrisArea = 40.f, float minRemainderArea = 40.f);
+        const osg::Vec3f& planeNormal, float minDebrisArea = 40.f, float minRemainderArea = 40.f,
+        const std::function<float(const std::vector<SliceTriangle>&)>& remainScore = {});
+
+    /// Clip \a input by every plane in order. Each fragment is kept (then one remainder is
+    /// chosen). One plane is the same as \a sliceMesh.
+    SliceResult sliceMeshPlanes(const std::vector<SliceTriangle>& input,
+        const std::vector<osg::Vec3f>& planePoints, const std::vector<osg::Vec3f>& planeNormals,
+        float minDebrisArea = 40.f, float minRemainderArea = 40.f,
+        const std::function<float(const std::vector<SliceTriangle>&)>& remainScore = {});
 
     osg::ref_ptr<osg::Geode> meshPieceToGeode(const MeshPiece& piece);
     JPH::Ref<JPH::Shape> meshPieceToMeshShape(const MeshPiece& piece);

@@ -132,6 +132,20 @@ namespace MWLua
                 scripts->onJailTimeServed(event.mDays);
         }
 
+        void operator()(const OnPhysicsCollision& event) const
+        {
+            MWWorld::Ptr obj = getPtr(event.mObject);
+            if (obj.isEmpty())
+                return;
+            MWWorld::Ptr other;
+            if (event.mHasOther)
+                other = getPtr(event.mOther);
+            mGlobalScripts.onPhysicsCollision(
+                GObject(obj), other, event.mPosition, event.mNormal, event.mSpeed, event.mHitWater);
+            if (auto* scripts = getLocalScripts(obj))
+                scripts->onPhysicsCollision(other, event.mPosition, event.mNormal, event.mSpeed, event.mHitWater);
+        }
+
     private:
         MWWorld::Ptr getPtr(ESM::RefNum id) const
         {

@@ -714,6 +714,8 @@ namespace MWWorld
             const osg::Vec3f& impulse) override;
         std::vector<std::pair<MWWorld::Ptr, osg::Vec3f>> getVRMeleeSliceHits(const MWWorld::Ptr& actor,
             const std::vector<osg::Vec3f>& hilts, const std::vector<osg::Vec3f>& tips) override;
+        void setHandForceSphere(const osg::Vec3f& center, float radius, const osg::Vec3f& handPos,
+            const osg::Quat& handRot, bool active) override;
 //## VR_PATCH END
     };
 }

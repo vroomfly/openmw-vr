@@ -7,6 +7,7 @@
 #include <osg/Quat>
 #include <osg/Vec3f>
 
+#include <chrono>
 #include <map>
 #include <mutex>
 #include <vector>
@@ -53,6 +54,19 @@ namespace MWPhysics
         void resetCollisions();
         static std::vector<const MWWorld::LiveCellRefBase*> consumeCollidedObjects();
 
+        struct PhysicsCollisionEvent
+        {
+            const MWWorld::LiveCellRefBase* mObject = nullptr;
+            const MWWorld::LiveCellRefBase* mOther = nullptr;
+            osg::Vec3f mPosition;
+            osg::Vec3f mNormal;
+            float mSpeed = 0.f;
+            bool mHitWater = false;
+        };
+        void onContactAdded(const JPH::Body& withBody, const JPH::ContactManifold& inManifold,
+            JPH::ContactSettings& ioSettings) override;
+        static std::vector<PhysicsCollisionEvent> consumePhysicsCollisions();
+
         bool isScaleIdentity() const { return mScale == osg::Vec3f(1.0f, 1.0f, 1.0f); }
 
         bool isDynamic() const { return mDynamic; }
@@ -79,6 +93,7 @@ namespace MWPhysics
         mutable std::mutex mPositionMutex;
         PhysicsTaskScheduler* mTaskScheduler;
         char mCollidedWith;
+        std::chrono::steady_clock::time_point mLastPhysicsCollisionReport{};
     };
 }
 

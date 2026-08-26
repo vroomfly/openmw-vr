@@ -4,6 +4,8 @@
 #include <string_view>
 #include <utility>
 
+#include <osg/Vec3f>
+
 #include <components/lua/luastate.hpp>
 #include <components/lua/scriptscontainer.hpp>
 
@@ -109,6 +111,8 @@ namespace MWLua
             callEngineHandlers(mOnSkillLevelUp, skillId, source);
         }
         void onJailTimeServed(int days) { callEngineHandlers(mOnJailTimeServed, days); }
+        void onPhysicsCollision(const MWWorld::Ptr& other, const osg::Vec3f& position, const osg::Vec3f& normal,
+            float speed, bool hitWater);
 
         void applyStatsCache();
 
@@ -140,6 +144,7 @@ namespace MWLua
         EngineHandlerList mOnSkillUse{ "_onSkillUse" };
         EngineHandlerList mOnSkillLevelUp{ "_onSkillLevelUp" };
         EngineHandlerList mOnJailTimeServed{ "_onJailTimeServed" };
+        EngineHandlerList mOnPhysicsCollisionHandlers{ "onPhysicsCollision" };
     };
 
 }

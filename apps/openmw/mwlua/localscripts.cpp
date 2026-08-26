@@ -1,5 +1,6 @@
 #include "localscripts.hpp"
 
+#include <components/misc/constants.hpp>
 #include <components/vr/vr.hpp>
 #include "../mwbase/environment.hpp"
 #include "../mwbase/mechanicsmanager.hpp"
@@ -235,7 +236,7 @@ namespace MWLua
             [&](LuaUtil::LuaView& view) { addPackage("openmw.self", sol::make_object(view.sol(), &mData)); });
         registerEngineHandlers({ &mOnActiveHandlers, &mOnInactiveHandlers, &mOnConsumeHandlers, &mOnActivatedHandlers,
             &mOnTeleportedHandlers, &mOnAnimationTextKeyHandlers, &mOnPlayAnimationHandlers, &mOnAnimationEndedHandlers,
-            &mOnSkillUse, &mOnSkillLevelUp, &mOnJailTimeServed });
+            &mOnSkillUse, &mOnSkillLevelUp, &mOnJailTimeServed, &mOnPhysicsCollisionHandlers });
     }
 
     void LocalScripts::setActive(bool active, bool callHandlers)
@@ -248,6 +249,25 @@ namespace MWLua
             else
                 callEngineHandlers(mOnInactiveHandlers);
         }
+    }
+
+    void LocalScripts::onPhysicsCollision(const MWWorld::Ptr& other, const osg::Vec3f& position,
+        const osg::Vec3f& normal, float speed, bool hitWater)
+    {
+        mLua.protectedCall([&](LuaUtil::LuaView& view) {
+            sol::table data = view.newTable();
+            const MWWorld::Ptr& self = getPtrOrEmpty();
+            if (!self.isEmpty())
+                data["object"] = LObject(self);
+            if (!other.isEmpty())
+                data["other"] = LObject(other);
+            data["position"] = position;
+            data["normal"] = normal;
+            data["speed"] = speed;
+            data["speedMeters"] = speed / Constants::UnitsPerMeter;
+            data["hitWater"] = hitWater;
+            callEngineHandlers(mOnPhysicsCollisionHandlers, data);
+        });
     }
 
     void LocalScripts::applyStatsCache()

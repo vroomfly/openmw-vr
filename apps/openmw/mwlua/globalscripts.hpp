@@ -3,6 +3,9 @@
 
 #include <components/lua/luastate.hpp>
 #include <components/lua/scriptscontainer.hpp>
+#include <components/misc/constants.hpp>
+
+#include <osg/Vec3f>
 
 #include "object.hpp"
 
@@ -24,6 +27,7 @@ namespace MWLua
                 &mOnActivateHandlers,
                 &mOnUseItemHandlers,
                 &mOnNewExteriorHandlers,
+                &mOnPhysicsCollisionHandlers,
             });
         }
 
@@ -41,6 +45,22 @@ namespace MWLua
             callEngineHandlers(mOnUseItemHandlers, obj, actor, force);
         }
         void onNewExterior(const GCell& cell) { callEngineHandlers(mOnNewExteriorHandlers, cell); }
+        void onPhysicsCollision(const GObject& obj, const MWWorld::Ptr& other, const osg::Vec3f& position,
+            const osg::Vec3f& normal, float speed, bool hitWater)
+        {
+            mLua.protectedCall([&](LuaUtil::LuaView& view) {
+                sol::table data = view.newTable();
+                data["object"] = obj;
+                if (!other.isEmpty())
+                    data["other"] = GObject(other);
+                data["position"] = position;
+                data["normal"] = normal;
+                data["speed"] = speed;
+                data["speedMeters"] = speed / Constants::UnitsPerMeter;
+                data["hitWater"] = hitWater;
+                callEngineHandlers(mOnPhysicsCollisionHandlers, data);
+            });
+        }
 
     private:
         EngineHandlerList mObjectActiveHandlers{ "onObjectActive" };
@@ -51,6 +71,7 @@ namespace MWLua
         EngineHandlerList mOnActivateHandlers{ "onActivate" };
         EngineHandlerList mOnUseItemHandlers{ "_onUseItem" };
         EngineHandlerList mOnNewExteriorHandlers{ "onNewExterior" };
+        EngineHandlerList mOnPhysicsCollisionHandlers{ "onPhysicsCollision" };
     };
 
 }

@@ -657,6 +657,9 @@ namespace MWBase
         virtual std::vector<std::pair<MWWorld::Ptr, osg::Vec3f>> getVRMeleeSliceHits(const MWWorld::Ptr& actor,
             const std::vector<osg::Vec3f>& hilts, const std::vector<osg::Vec3f>& tips)
             = 0;
+        virtual void setHandForceSphere(const osg::Vec3f& center, float radius, const osg::Vec3f& handPos,
+            const osg::Quat& handRot, bool active)
+            = 0;
 //## VR_PATCH END
     };
 }

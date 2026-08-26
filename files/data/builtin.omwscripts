@@ -38,6 +38,9 @@ CUSTOM: scripts/omw/console/local.lua
 # Music system
 NPC,CREATURE: scripts/omw/music/actor.lua
 
+# VR physics impacts (collision sounds, breakable bottles)
+GLOBAL: scripts/omw/physics/impacts.lua
+
 # VR
 PLAYER, MENU: scripts/omw/vr/spaces.lua
 

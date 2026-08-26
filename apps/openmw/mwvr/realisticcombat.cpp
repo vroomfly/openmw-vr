@@ -89,6 +89,19 @@ namespace MWVR
             }
         }
 
+        static bool isInFrontOfPlayer(const MWWorld::Ptr& actor, const osg::Vec3f& point)
+        {
+            const osg::Vec3f playerPos = actor.getRefData().getPosition().asVec3();
+            const float yaw = actor.getRefData().getPosition().rot[2];
+            osg::Vec3f forward = osg::Quat(yaw, osg::Vec3f(0.f, 0.f, -1.f)) * osg::Vec3f(0.f, 1.f, 0.f);
+            forward.z() = 0.f;
+            if (forward.normalize() < 1.0e-4f)
+                forward = osg::Vec3f(0.f, 1.f, 0.f);
+            osg::Vec3f delta = point - playerPos;
+            delta.z() = 0.f;
+            return delta * forward >= -8.f;
+        }
+
         bool StateMachine::canSwing()
         {
             if (mSwingType >= 0)
@@ -382,7 +395,8 @@ namespace MWVR
             if (!canSwing())
                 return transition_swingingToImpact(MWWorld::Ptr(), osg::Vec3f(), false);
 
-            auto victim = MWBase::Environment::get().getWorld()->getVRMeleeHitContact(mPtr);
+            auto world = MWBase::Environment::get().getWorld();
+            auto victim = world->getVRMeleeHitContact(mPtr);
 
             if (victim && victim->first.getClass().isActor())
             {
@@ -391,36 +405,44 @@ namespace MWVR
                 return;
             }
 
-            const int weaponType = MWBase::Environment::get().getWorld()->getActiveWeaponType();
-            if (Settings::physics().mSwordSlice && isSlicingWeapon(weaponType) && mSwingType != ESM::Weapon::AT_Thrust
-                && mSweepTip.size() >= 2)
-            {
-                const osg::Vec3f blade = mSweepTip.back() - mSweepHilt.back();
-                osg::Vec3f swing = mSweepTip.back() - mSweepTip.front();
-                if (swing.length2() < 25.f)
-                    swing = mSweepHilt.back() - mSweepHilt.front();
-                osg::Vec3f planeNormal = swing ^ blade;
-                if (planeNormal.normalize() < 1.0e-4f)
-                    planeNormal = blade ^ osg::Vec3f(0.f, 0.f, 1.f);
-                if (planeNormal.normalize() >= 1.0e-4f)
-                {
-                    osg::Vec3f swingDir = swing;
-                    if (swingDir.normalize() < 1.0e-4f)
-                        swingDir = planeNormal;
-                    const osg::Vec3f impulse = swingDir * (80.f * std::max(0.25f, mStrength));
-                    auto world = MWBase::Environment::get().getWorld();
-                    const auto hits = world->getVRMeleeSliceHits(mPtr, mSweepHilt, mSweepTip);
-                    for (const auto& hit : hits)
-                    {
-                        if (hit.first.isEmpty())
-                            continue;
-                        if (mSlicedThisSwing.count(hit.first.mRef))
-                            continue;
-                        if (world->sliceWorldObject(hit.first, hit.second, planeNormal, impulse))
-                            mSlicedThisSwing.insert(hit.first.mRef);
-                    }
-                }
-            }
+            // Committed swing (min combat velocity + launch travel) already passed.
+            // Slice furniture/items on the same melee contact; stay in Swing so one slash
+            // can cut more than one object. Actor hits above still go to Impact.
+            const int weaponType = world->getActiveWeaponType();
+            if (!Settings::physics().mSwordSlice || !isSlicingWeapon(weaponType)
+                || mSwingType == ESM::Weapon::AT_Thrust || mSweepTip.size() < 2)
+                return;
+
+            const osg::Vec3f blade = mSweepTip.back() - mSweepHilt.back();
+            osg::Vec3f swing = mSweepTip.back() - mSweepTip.front();
+            if (swing.length2() < 25.f)
+                swing = mSweepHilt.back() - mSweepHilt.front();
+            osg::Vec3f planeNormal = swing ^ blade;
+            if (planeNormal.normalize() < 1.0e-4f)
+                planeNormal = blade ^ osg::Vec3f(0.f, 0.f, 1.f);
+            if (planeNormal.normalize() < 1.0e-4f)
+                return;
+
+            osg::Vec3f swingDir = swing;
+            if (swingDir.normalize() < 1.0e-4f)
+                swingDir = planeNormal;
+            const osg::Vec3f impulse = swingDir * (80.f * std::max(0.25f, mStrength));
+
+            auto trySlice = [&](const MWWorld::Ptr& object, const osg::Vec3f& point) {
+                if (object.isEmpty() || mSlicedThisSwing.count(object.mRef))
+                    return;
+                if (!isInFrontOfPlayer(mPtr, point))
+                    return;
+                if (world->sliceWorldObject(object, point, planeNormal, impulse))
+                    mSlicedThisSwing.insert(object.mRef);
+            };
+
+            if (victim)
+                trySlice(victim->first, victim->second);
+
+            const auto hits = world->getVRMeleeSliceHits(mPtr, mSweepHilt, mSweepTip);
+            for (const auto& hit : hits)
+                trySlice(hit.first, hit.second);
         }
 
         void StateMachine::transition_swingingToImpact(MWWorld::Ptr victim, osg::Vec3f hitPosition, bool success) 

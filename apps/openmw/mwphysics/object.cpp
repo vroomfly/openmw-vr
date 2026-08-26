@@ -3,7 +3,10 @@
 #include "mtphysics.hpp"
 
 #include <algorithm>
+#include <chrono>
 #include <exception>
+#include <mutex>
+#include <vector>
 
 #include <components/debug/debuglog.hpp>
 #include <components/misc/convert.hpp>
@@ -21,6 +24,7 @@
 
 #include <Jolt/Physics/Body/Body.h>
 #include <Jolt/Physics/Body/BodyCreationSettings.h>
+#include <Jolt/Physics/Collision/ContactListener.h>
 #include <Jolt/Physics/Collision/Shape/BoxShape.h>
 #include <Jolt/Physics/Collision/Shape/CompoundShape.h>
 #include <Jolt/Physics/Collision/Shape/ConvexHullShape.h>
@@ -37,8 +41,12 @@ namespace MWPhysics
     {
         std::mutex sCollidedObjectsMutex;
         std::vector<const MWWorld::LiveCellRefBase*> sCollidedObjects;
+        std::mutex sPhysicsCollisionsMutex;
+        std::vector<Object::PhysicsCollisionEvent> sPhysicsCollisions;
 
         constexpr float sMinDynamicHalfExtent = 2.f;
+        constexpr float sMinCollisionReportSpeed = 30.f;
+        constexpr auto sCollisionReportCooldown = std::chrono::milliseconds(120);
 
         JPH::Ref<JPH::Shape> makeBoxItemShape(osg::Vec3f halfExtents, osg::Vec3f center)
         {
@@ -574,6 +582,70 @@ namespace MWPhysics
         std::unique_lock<std::mutex> lock(sCollidedObjectsMutex);
         auto result = std::move(sCollidedObjects);
         sCollidedObjects.clear();
+        return result;
+    }
+
+    void Object::onContactAdded(
+        const JPH::Body& withBody, const JPH::ContactManifold& inManifold, JPH::ContactSettings&)
+    {
+        if (!mDynamic || mPhysicsBody == nullptr)
+            return;
+
+        const JPH::ObjectLayer otherLayer = withBody.GetObjectLayer();
+        if (otherLayer == Layers::HAND || otherLayer == Layers::SENSOR)
+            return;
+
+        const JPH::Vec3 vThis = mPhysicsBody->GetLinearVelocity();
+        const JPH::Vec3 vOther = withBody.GetLinearVelocity();
+        const JPH::Vec3 rel = vThis - vOther;
+        const float speed = rel.Length();
+        if (speed < sMinCollisionReportSpeed)
+            return;
+
+        JPH::Vec3 normal = inManifold.mWorldSpaceNormal;
+        const osg::Vec3f toOther = Misc::Convert::toOsg(withBody.GetCenterOfMassPosition())
+            - Misc::Convert::toOsg(mPhysicsBody->GetCenterOfMassPosition());
+        osg::Vec3f osgNormal = Misc::Convert::toOsg(normal);
+        if ((osgNormal * toOther) < 0.f)
+            osgNormal = -osgNormal;
+
+        const auto now = std::chrono::steady_clock::now();
+        if (now - mLastPhysicsCollisionReport < sCollisionReportCooldown)
+            return;
+        mLastPhysicsCollisionReport = now;
+
+        PhysicsCollisionEvent event;
+        event.mObject = mPtr.mRef;
+        if (PtrHolder* otherHolder = Misc::Convert::toPointerFromUserData<PtrHolder>(withBody.GetUserData()))
+        {
+            const MWWorld::Ptr otherPtr = otherHolder->getPtr();
+            if (!otherPtr.isEmpty())
+                event.mOther = otherPtr.mRef;
+        }
+        event.mPosition = Misc::Convert::toOsg(inManifold.mBaseOffset);
+        event.mNormal = osgNormal;
+        event.mSpeed = speed;
+        event.mHitWater = otherLayer == Layers::WATER;
+
+        std::unique_lock<std::mutex> lock(sPhysicsCollisionsMutex);
+        for (PhysicsCollisionEvent& queued : sPhysicsCollisions)
+        {
+            if (queued.mObject == event.mObject)
+            {
+                if (event.mSpeed > queued.mSpeed)
+                    queued = event;
+                return;
+            }
+        }
+        if (sPhysicsCollisions.size() < 128)
+            sPhysicsCollisions.push_back(event);
+    }
+
+    std::vector<Object::PhysicsCollisionEvent> Object::consumePhysicsCollisions()
+    {
+        std::unique_lock<std::mutex> lock(sPhysicsCollisionsMutex);
+        auto result = std::move(sPhysicsCollisions);
+        sPhysicsCollisions.clear();
         return result;
     }
 }

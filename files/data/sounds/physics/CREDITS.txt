@@ -1,0 +1,3 @@
+Collision wavs are from Lua Physics (MaxYari), recorded/produced by NimSound and the Lesser Vibes library by Sergey Eybog.
+
+Water splash wavs are from OpenMW Impact Effects (only the Water folder).

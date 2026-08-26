@@ -88,6 +88,21 @@ namespace MWLua
         {
             mEngineEvents.addToQueue(EngineEvents::OnActivate{ getId(actor), getId(object) });
         }
+        void physicsCollision(const MWWorld::Ptr& object, const MWWorld::Ptr& other, const osg::Vec3f& position,
+            const osg::Vec3f& normal, float speed, bool hitWater) override
+        {
+            if (object.isEmpty() || !getId(object).isSet())
+                return;
+            EngineEvents::OnPhysicsCollision event;
+            event.mObject = getId(object);
+            event.mHasOther = !other.isEmpty() && getId(other).isSet();
+            event.mOther = event.mHasOther ? getId(other) : ESM::RefNum{};
+            event.mPosition = position;
+            event.mNormal = normal;
+            event.mSpeed = speed;
+            event.mHitWater = hitWater;
+            mEngineEvents.addToQueue(event);
+        }
         void useItem(const MWWorld::Ptr& object, const MWWorld::Ptr& actor, bool force) override;
         void animationTextKey(const MWWorld::Ptr& actor, const std::string& key) override;
         void playAnimation(const MWWorld::Ptr& actor, const std::string& groupname,
